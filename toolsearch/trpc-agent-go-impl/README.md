@@ -27,8 +27,8 @@
   - `keyword`：`NewPlugin` + `WithToolboxes`，`tool_search` 用内置关键词匹配解析 `queries`（新默认）
   - `embedding`：在 keyword 基础上加 `WithSemanticToolIndex`，`queries` 用 embedding（向量）相似度排序
   - `hosted`：Responses 原生服务端搜索，通过 `deferred` 包装同一批工具，要求 `-protocol responses`
-  - `client`：对同一批延迟工具执行 Responses 原生客户端搜索，使用内置关键词 Handler，支持 `-max-tools`
-  - `dispatch`：在 keyword 基础上加 `WithInvocationMode(DispatchToolCalls)`，模型只看到 `tool_search` + `call_tool` 两个工具
+  - `client`：对同一批延迟工具执行 Responses 原生客户端搜索，使用内置关键词 Handler，要求 `-protocol responses`，支持 `-max-tools`
+  - `dispatch`：在 keyword 基础上加 `WithInvocationMode(DispatchToolCalls)`，通过 `tool_search` 和 `call_tool` 搜索和调用延迟工具
 - `-data-dir`: 默认 `../data`（读取 `<data-dir>/<app>/<evalset>.{evalset,metrics}.json`）
 - `-output-dir`: 默认 `../output`（evaluation result 落盘目录）
 - `-embed-model`: 默认 `text-embedding-3-small`（仅 `embedding` 模式使用）
