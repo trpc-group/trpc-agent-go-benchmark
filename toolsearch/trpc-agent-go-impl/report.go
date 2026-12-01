@@ -22,18 +22,25 @@ import (
 )
 
 type Report struct {
-	Chat       Tokens
-	ToolSearch Tokens
-	Total      Tokens
+	Chat        Tokens
+	ToolSearch  Tokens
+	Total       Tokens
+	PrefixCache *prefixCacheSummary
 
 	turnIndexByInvocationID map[string]int
 	turnsBySessionID        map[string]map[int]TurnStats
+	cacheBySessionID        map[string][]prefixCacheRequest
 }
 
-func BuildReport(_ BenchmarkConfig, result *evaluation.EvaluationResult, collector *Collector) *Report {
+func BuildReport(cfg BenchmarkConfig, result *evaluation.EvaluationResult, collector *Collector) *Report {
 	r := &Report{
 		turnIndexByInvocationID: make(map[string]int),
 		turnsBySessionID:        make(map[string]map[int]TurnStats),
+		cacheBySessionID:        make(map[string][]prefixCacheRequest),
+	}
+
+	if cfg.Protocol == protocolResponses {
+		r.PrefixCache = &prefixCacheSummary{}
 	}
 
 	if result == nil || result.EvalResult == nil {
@@ -51,6 +58,11 @@ func BuildReport(_ BenchmarkConfig, result *evaluation.EvaluationResult, collect
 		}
 		snap := collector.Snapshot(sess)
 		r.turnsBySessionID[sess] = snap
+		if _, seen := r.cacheBySessionID[sess]; r.PrefixCache != nil && !seen {
+			requests := collector.snapshotCacheRequests(sess)
+			r.cacheBySessionID[sess] = requests
+			r.PrefixCache.addSession(requests)
+		}
 		for _, ts := range snap {
 			r.Chat.Prompt += ts.Chat.Prompt
 			r.Chat.Completion += ts.Chat.Completion
@@ -83,16 +95,18 @@ type SummaryFile struct {
 	SchemaVersion int       `json:"schemaVersion"`
 	GeneratedAt   time.Time `json:"generatedAt"`
 
-	Config SummaryConfig `json:"config"`
-	Result SummaryResult `json:"result"`
-	Tokens SummaryTokens `json:"tokens"`
-	Cases  []SummaryCase `json:"cases"`
+	Config      SummaryConfig       `json:"config"`
+	Result      SummaryResult       `json:"result"`
+	Tokens      SummaryTokens       `json:"tokens"`
+	Cases       []SummaryCase       `json:"cases"`
+	PrefixCache *prefixCacheSummary `json:"prefixCache,omitempty"`
 }
 
 type SummaryConfig struct {
 	AppName    string `json:"appName"`
 	EvalSetID  string `json:"evalSetId"`
 	Mode       string `json:"mode"`
+	Protocol   string `json:"protocol,omitempty"`
 	ModelName  string `json:"modelName"`
 	EmbedModel string `json:"embedModel,omitempty"`
 	MaxTools   int    `json:"maxTools"`
@@ -122,10 +136,11 @@ type SummaryCase struct {
 }
 
 type SummaryRun struct {
-	RunID           int           `json:"runId"`
-	FinalEvalStatus string        `json:"finalEvalStatus"`
-	SessionID       string        `json:"sessionId"`
-	Turns           []SummaryTurn `json:"turns"`
+	RunID           int                  `json:"runId"`
+	FinalEvalStatus string               `json:"finalEvalStatus"`
+	SessionID       string               `json:"sessionId"`
+	Turns           []SummaryTurn        `json:"turns"`
+	CacheRequests   []prefixCacheRequest `json:"cacheRequests,omitempty"`
 }
 
 type SummaryTurn struct {
@@ -146,6 +161,7 @@ func BuildSummaryFile(cfg BenchmarkConfig, result *evaluation.EvaluationResult, 
 			AppName:    cfg.AppName,
 			EvalSetID:  cfg.EvalSetID,
 			Mode:       string(cfg.Mode),
+			Protocol:   cfg.Protocol,
 			ModelName:  cfg.ModelName,
 			EmbedModel: cfg.EmbedModel,
 			MaxTools:   cfg.MaxTools,
@@ -161,6 +177,7 @@ func BuildSummaryFile(cfg BenchmarkConfig, result *evaluation.EvaluationResult, 
 		s.Tokens.Chat = report.Chat
 		s.Tokens.ToolSearch = report.ToolSearch
 		s.Tokens.Total = report.Total
+		s.PrefixCache = report.PrefixCache
 	}
 
 	if result == nil {
@@ -194,6 +211,9 @@ func BuildSummaryFile(cfg BenchmarkConfig, result *evaluation.EvaluationResult, 
 				FinalEvalStatus: string(r.FinalEvalStatus),
 				SessionID:       r.SessionID,
 				Turns:           make([]SummaryTurn, 0, len(r.EvalMetricResultPerInvocation)),
+			}
+			if report != nil {
+				rs.CacheRequests = report.cacheBySessionID[r.SessionID]
 			}
 			// Prefer per-invocation details.
 			for _, invRes := range r.EvalMetricResultPerInvocation {

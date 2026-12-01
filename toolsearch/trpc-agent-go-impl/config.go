@@ -36,6 +36,7 @@ const (
 	ModeKeywordSearch   Mode = "keyword"
 	ModeEmbeddingSearch Mode = "embedding"
 	ModeDispatch        Mode = "dispatch"
+	ModeHosted          Mode = "hosted"
 )
 
 func ParseMode(s string) (Mode, error) {
@@ -49,12 +50,20 @@ func ParseMode(s string) (Mode, error) {
 		return ModeEmbeddingSearch, nil
 	case string(ModeDispatch):
 		return ModeDispatch, nil
+	case string(ModeHosted):
+		return ModeHosted, nil
 	default:
-		return "", fmt.Errorf("invalid mode: %q (valid: none|keyword|embedding|dispatch)", s)
+		return "", fmt.Errorf("invalid mode: %q (valid: none|keyword|embedding|dispatch|hosted)", s)
 	}
 }
 
+const (
+	protocolChatCompletions = "chat-completions"
+	protocolResponses       = "responses"
+)
+
 type BenchmarkConfig struct {
+	Protocol  string
 	AppName   string
 	EvalSetID string
 	DataDir   string
@@ -68,6 +77,14 @@ type BenchmarkConfig struct {
 }
 
 func (c BenchmarkConfig) Validate() error {
+	switch c.Protocol {
+	case "", protocolChatCompletions, protocolResponses:
+	default:
+		return fmt.Errorf("invalid protocol: %q (valid: chat-completions|responses)", c.Protocol)
+	}
+	if c.Mode == ModeHosted && c.Protocol != protocolResponses {
+		return fmt.Errorf("hosted mode requires -protocol responses")
+	}
 	if strings.TrimSpace(c.AppName) == "" {
 		return fmt.Errorf("app name is empty")
 	}

@@ -50,8 +50,9 @@ type Collector struct {
 }
 
 type SessionStats struct {
-	NextTurn int
-	Turns    map[int]*TurnStats
+	NextTurn      int
+	Turns         map[int]*TurnStats
+	cacheRequests []prefixCacheRequest
 }
 
 func NewCollector() *Collector {
@@ -124,6 +125,22 @@ func (c *Collector) Snapshot(sessionID string) map[int]TurnStats {
 		out[k] = *v
 	}
 	return out
+}
+
+func (c *Collector) recordCacheRequest(sessionID string, request prefixCacheRequest) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	session := c.ensureSession(sessionID)
+	session.cacheRequests = append(session.cacheRequests, request)
+}
+
+func (c *Collector) snapshotCacheRequests(sessionID string) []prefixCacheRequest {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if session := c.sessions[sessionID]; session != nil {
+		return append([]prefixCacheRequest(nil), session.cacheRequests...)
+	}
+	return nil
 }
 
 // CountingRunner wraps a runner and collects per-turn token usage and duration.
