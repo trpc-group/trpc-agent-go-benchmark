@@ -22,11 +22,12 @@
 
 ### 重要参数
 - `-protocol`: `chat-completions | responses`，默认 `chat-completions`
-- `-mode`: `none | keyword | embedding | dispatch | hosted`
+- `-mode`: `none | keyword | embedding | dispatch | hosted | client`
   - `none`：不启用插件，所有工具直接提供给主模型（baseline）
   - `keyword`：`NewPlugin` + `WithToolboxes`，`tool_search` 用内置关键词匹配解析 `queries`（新默认）
   - `embedding`：在 keyword 基础上加 `WithSemanticToolIndex`，`queries` 用 embedding（向量）相似度排序
   - `hosted`：Responses 原生服务端搜索，通过 `deferred` 包装同一批工具，要求 `-protocol responses`
+  - `client`：对同一批延迟工具执行 Responses 原生客户端搜索，使用内置关键词 Handler，支持 `-max-tools`
   - `dispatch`：在 keyword 基础上加 `WithInvocationMode(DispatchToolCalls)`，模型只看到 `tool_search` + `call_tool` 两个工具
 - `-data-dir`: 默认 `../data`（读取 `<data-dir>/<app>/<evalset>.{evalset,metrics}.json`）
 - `-output-dir`: 默认 `../output`（evaluation result 落盘目录）
@@ -56,11 +57,13 @@ tool-trajectory 指标按**工具名**匹配，因此 benchmark 注册了一个�
 `-protocol responses` 在结构化 summary 中增加 `prefixCache` 汇总，以及每个会话的
 `cacheRequests`。统计从 Responses HTTP 请求和响应读取，逐请求记录输入 token、缓存读写
 token、顶层 `tools` 是否改变、前一请求的 `input` 是否仍是当前请求的前缀、服务端
-`tool_search_output` 的数量。请求正文和凭据不会写入这份记录。
+`tool_search_output` 的数量，以及客户端实际提交的新搜索结果数。请求正文和凭据不会写入这份记录。
 
 - `warmHitRate` = 各会话首请求之后的 `Σ cached_tokens / Σ input_tokens`。
-- `afterNativeSearchReuse` = 同一轮内紧跟服务端搜索结果的请求的 `Σ cached_tokens`
-  除以对应搜索请求的 `Σ input_tokens`。
+- `afterNativeSearchReuse` = 同一轮内提交搜索结果的请求的 `Σ cached_tokens`
+  除以对应搜索请求的 `Σ input_tokens`。服务端按前一响应的 `tool_search_output` 识别，
+  客户端按当前请求结果与前一响应中的客户端搜索调用 ID 匹配，历史里重复回放的结果不重复计数。
+  `afterNativeSearch.hitRequests` 记录其中命中缓存的请求数。
 - `afterToolMenuChange` 汇总顶层 `tools` 变化的请求。
 - `all` 包括首请求，用于比较输入总量和缓存读写量。`usageRequests` 记录覆盖率。
   HTTP 请求失败或供应商未报告缓存读 token 时，缺失数据不会按零计入命中率。
@@ -68,7 +71,8 @@ token、顶层 `tools` 是否改变、前一请求的 `input` 是否仍是当前
 
 每次评测为每个会话分配独立的 `prompt_cache_key`，同一会话内保持不变。实际命中
 取决于模型和端点。固定工具组也可能取得很高的命中率，比较时同时看输入 token 总量。
-服务端搜索与普通函数调用可能在同一模型请求中完成，该请求的 token 计入主对话。
+服务端搜索与普通函数调用可能在同一模型请求中完成。原生搜索请求的 token 计入主对话。
+客户端搜索结果参与 HTTP 缓存统计，工具轨迹评分检查实际执行的业务工具。
 
 ### 依赖
 

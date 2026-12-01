@@ -19,6 +19,7 @@
 - `embedding`：`tool_search` 用 embedding 语义检索
 - `dispatch`：模型只看到 `tool_search` + `call_tool` 两个工具
 - `hosted`：使用 Responses API 的原生服务端 Tool Search（需指定 `-protocol responses`）
+- `client`：使用 Responses API 的原生客户端 Tool Search，接入内置关键词 Handler（需指定 `-protocol responses`）
 
 ### 快速开始
 评估资产（evalset/metrics）通常只需生成一次，仓库内已放在 `data/` 下；日常跑评估直接执行即可。
@@ -31,18 +32,19 @@
 
 ### Responses API 的前缀缓存对照
 
-用同一个 Responses 模型跑 `none`（全部工具常驻）、`keyword`（插件直接调用）和
-`hosted`（Responses 原生服务端搜索）。三组沿用同一套工具和 52 轮会话题集。
+用同一个 Responses 模型跑 `none`（全部工具常驻）、`keyword`（插件直接调用）、
+`hosted`（Responses 原生服务端搜索）和 `client`（Responses 原生客户端搜索）。四组沿用同一套
+工具和 52 轮会话题集。
 
 ```bash
 # 在 toolsearch/trpc-agent-go-impl 中运行，先配置 OPENAI_API_KEY。
-for mode in none keyword hosted; do
+for mode in none keyword hosted client; do
   go run . -protocol responses -model gpt-5.6-luna -mode "$mode" \
     -num-runs 1 -output-dir "/tmp/toolsearch-prefix-cache/$mode"
 done
 ```
 
-模型和端点需要支持服务端 Tool Search 并在 usage 中返回缓存 token。
+模型和端点需要支持相应的 Tool Search 模式，并在 usage 中返回缓存 token。
 详见[实测结果](ResponsesPrefixCache.md)和[前缀缓存指标](trpc-agent-go-impl/README.md#responses-api-前缀缓存指标)。
 
 ### 输入与产物

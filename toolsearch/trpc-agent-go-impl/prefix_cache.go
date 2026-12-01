@@ -24,6 +24,7 @@ type prefixCacheRequest struct {
 	CachedTokens              *int   `json:"cachedTokens,omitempty"`
 	CacheWriteTokens          *int   `json:"cacheWriteTokens,omitempty"`
 	NativeSearchOutputs       int    `json:"nativeSearchOutputs"`
+	ClientSearchOutputs       int    `json:"clientSearchOutputs,omitempty"`
 	ToolsChanged              bool   `json:"toolsChanged"`
 	InputPrefixChanged        bool   `json:"inputPrefixChanged"`
 	PreviousSearchInputTokens *int   `json:"previousSearchInputTokens,omitempty"`
@@ -33,6 +34,7 @@ type prefixCacheRequest struct {
 type cacheTotals struct {
 	Requests                int `json:"requests"`
 	UsageRequests           int `json:"usageRequests"`
+	HitRequests             int `json:"hitRequests"`
 	InputTokens             int `json:"inputTokens"`
 	CachedTokens            int `json:"cachedTokens"`
 	UncachedTokens          int `json:"uncachedTokens"`
@@ -48,6 +50,9 @@ func (t *cacheTotals) add(r prefixCacheRequest) {
 	t.UsageRequests++
 	t.InputTokens += *r.InputTokens
 	t.CachedTokens += *r.CachedTokens
+	if *r.CachedTokens > 0 {
+		t.HitRequests++
+	}
 	t.UncachedTokens += *r.InputTokens - *r.CachedTokens
 	if r.CacheWriteTokens != nil {
 		t.CacheWriteTokens += *r.CacheWriteTokens
@@ -70,6 +75,7 @@ type prefixCacheSummary struct {
 	AfterNativeSearch         cacheTotals `json:"afterNativeSearch"`
 	PreviousSearchInputTokens int         `json:"previousSearchInputTokens"`
 	NativeSearchOutputs       int         `json:"nativeSearchOutputs"`
+	ClientSearchOutputs       int         `json:"clientSearchOutputs,omitempty"`
 	ToolsChanges              int         `json:"toolsChanges"`
 	InputPrefixChanges        int         `json:"inputPrefixChanges"`
 	WarmHitRate               *float64    `json:"warmHitRate,omitempty"`
@@ -90,6 +96,7 @@ func (s *prefixCacheSummary) addSession(requests []prefixCacheRequest) {
 			s.InputPrefixChanges++
 		}
 		s.NativeSearchOutputs += r.NativeSearchOutputs
+		s.ClientSearchOutputs += r.ClientSearchOutputs
 		if r.PreviousSearchInputTokens != nil {
 			s.AfterNativeSearch.add(r)
 			s.PreviousSearchInputTokens += *r.PreviousSearchInputTokens
@@ -104,14 +111,22 @@ func (s *prefixCacheSummary) addSession(requests []prefixCacheRequest) {
 	}
 }
 
+type wireItemHeader struct {
+	Type      string `json:"type"`
+	Execution string `json:"execution"`
+	CallID    string `json:"call_id"`
+}
+
 type previousRequest struct {
-	tools  [sha256.Size]byte
-	input  [][sha256.Size]byte
-	sample prefixCacheRequest
+	clientSearchCalls []string
+	tools             [sha256.Size]byte
+	input             [][sha256.Size]byte
+	sample            prefixCacheRequest
 }
 
 // prefixCacheTrace observes the serialized Responses request and API usage.
-// It retains hashes of tool declarations and input items, never their contents.
+// It retains hashes of tool declarations and input items, plus pending client
+// search IDs for correlation. None of the request contents go into the report.
 type prefixCacheTrace struct {
 	mu        sync.Mutex
 	previous  map[string]previousRequest
@@ -139,11 +154,19 @@ func (t *prefixCacheTrace) observe(req *http.Request, next option.MiddlewareNext
 		Input []json.RawMessage `json:"input"`
 	}
 	current := previousRequest{sample: prefixCacheRequest{Turn: turn}}
+	var clientOutputs map[string]struct{}
 	requestDecoded := json.Unmarshal(data, &wire) == nil
 	if requestDecoded {
 		current.tools = sha256.Sum256(wire.Tools)
 		for _, item := range wire.Input {
 			current.input = append(current.input, sha256.Sum256(item))
+			var header wireItemHeader
+			if json.Unmarshal(item, &header) == nil && header.Type == "tool_search_output" && header.Execution == "client" && header.CallID != "" {
+				if clientOutputs == nil {
+					clientOutputs = make(map[string]struct{})
+				}
+				clientOutputs[header.CallID] = struct{}{}
+			}
 		}
 	} else {
 		current.sample.CaptureError = "request decode failed"
@@ -157,14 +180,15 @@ func (t *prefixCacheTrace) observe(req *http.Request, next option.MiddlewareNext
 	} else {
 		current.sample.Status = resp.StatusCode
 		if resp.StatusCode == http.StatusOK {
-			err = observeResponse(resp, &current.sample)
+			err = observeResponse(resp, &current)
 		}
 	}
-	t.record(sessionID, current, requestDecoded)
+	t.record(sessionID, current, requestDecoded, clientOutputs)
 	return resp, err
 }
 
-func observeResponse(resp *http.Response, sample *prefixCacheRequest) error {
+func observeResponse(resp *http.Response, current *previousRequest) error {
+	sample := &current.sample
 	data, err := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	if err != nil {
@@ -180,9 +204,7 @@ func observeResponse(resp *http.Response, sample *prefixCacheRequest) error {
 				Write  *int `json:"cache_write_tokens"`
 			} `json:"input_tokens_details"`
 		} `json:"usage"`
-		Output []struct {
-			Type string `json:"type"`
-		} `json:"output"`
+		Output []wireItemHeader `json:"output"`
 	}
 	if json.Unmarshal(data, &wire) != nil {
 		sample.CaptureError = "response decode failed"
@@ -192,14 +214,17 @@ func observeResponse(resp *http.Response, sample *prefixCacheRequest) error {
 	sample.CachedTokens = wire.Usage.Details.Cached
 	sample.CacheWriteTokens = wire.Usage.Details.Write
 	for _, item := range wire.Output {
-		if item.Type == "tool_search_output" {
+		switch {
+		case item.Type == "tool_search_output" && item.Execution != "client":
 			sample.NativeSearchOutputs++
+		case item.Type == "tool_search_call" && item.Execution == "client" && item.CallID != "":
+			current.clientSearchCalls = append(current.clientSearchCalls, item.CallID)
 		}
 	}
 	return nil
 }
 
-func (t *prefixCacheTrace) record(sessionID string, current previousRequest, requestDecoded bool) {
+func (t *prefixCacheTrace) record(sessionID string, current previousRequest, requestDecoded bool, clientOutputs map[string]struct{}) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if previous, ok := t.previous[sessionID]; ok {
@@ -207,8 +232,15 @@ func (t *prefixCacheTrace) record(sessionID string, current previousRequest, req
 			current.sample.ToolsChanged = previous.tools != current.tools
 			current.sample.InputPrefixChanged = !hasPrefix(current.input, previous.input)
 		}
-		if previous.sample.Turn == current.sample.Turn && previous.sample.NativeSearchOutputs > 0 {
-			current.sample.PreviousSearchInputTokens = previous.sample.InputTokens
+		if previous.sample.Turn == current.sample.Turn {
+			for _, callID := range previous.clientSearchCalls {
+				if _, ok := clientOutputs[callID]; ok {
+					current.sample.ClientSearchOutputs++
+				}
+			}
+			if previous.sample.NativeSearchOutputs > 0 || current.sample.ClientSearchOutputs > 0 {
+				current.sample.PreviousSearchInputTokens = previous.sample.InputTokens
+			}
 		}
 	}
 	if requestDecoded {

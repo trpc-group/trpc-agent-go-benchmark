@@ -13,6 +13,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"trpc.group/trpc-go/trpc-agent-go/event"
+	"trpc.group/trpc-go/trpc-agent-go/model"
 )
 
 func TestPrefixCacheTrace(t *testing.T) {
@@ -32,23 +35,8 @@ func TestPrefixCacheTrace(t *testing.T) {
 			`{"usage":{"input_tokens":1650,"input_tokens_details":{"cached_tokens":0}}}`},
 	}
 	for _, tc := range observed {
-		request := httptest.NewRequest("POST", "https://example.test/v1/responses", strings.NewReader(tc.input))
-		request = request.WithContext(context.WithValue(ctx, ctxKeyTurnIndex{}, tc.turn))
-		response, err := trace.observe(request, func(req *http.Request) (*http.Response, error) {
-			body, err := io.ReadAll(req.Body)
-			if err != nil || string(body) != tc.input {
-				t.Fatalf("forwarded request = %q, %v", body, err)
-			}
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(tc.response))}, nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		body, err := io.ReadAll(response.Body)
-		response.Body.Close()
-		if err != nil || string(body) != tc.response {
-			t.Fatalf("forwarded response = %q, %v", body, err)
-		}
+		turnCtx := context.WithValue(ctx, ctxKeyTurnIndex{}, tc.turn)
+		observeCacheResponse(t, trace, turnCtx, tc.input, tc.response)
 	}
 	requests := collector.snapshotCacheRequests("eval-session")
 	if len(requests) != 3 {
@@ -74,6 +62,61 @@ func TestPrefixCacheTrace(t *testing.T) {
 	}
 }
 
+func observeCacheResponse(t *testing.T, trace *prefixCacheTrace, ctx context.Context, input, output string) {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodPost, "https://example.test/v1/responses", strings.NewReader(input)).WithContext(ctx)
+	response, err := trace.observe(request, func(req *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(req.Body)
+		if err != nil || string(body) != input {
+			t.Fatalf("forwarded request = %q, %v", body, err)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(output))}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil || string(body) != output {
+		t.Fatalf("forwarded response = %q, %v", body, err)
+	}
+}
+
+func TestPrefixCacheTraceMatchesClientSearchByCallID(t *testing.T) {
+	collector := NewCollector()
+	trace := newPrefixCacheTrace(collector)
+	ctx := context.WithValue(context.Background(), ctxKeySessionID{}, "client")
+	ctx = context.WithValue(ctx, ctxKeyTurnIndex{}, 1)
+	const beforeLoad = `{"tools":[{"type":"tool_search","execution":"client"}],"input":[{"type":"tool_search_output","execution":"client","call_id":"old"}]}`
+	const afterLoad = `{"tools":[{"type":"tool_search","execution":"client"}],"input":[{"type":"tool_search_output","execution":"client","call_id":"old"},{"type":"tool_search_call","execution":"client","call_id":"new"},{"type":"tool_search_output","execution":"client","call_id":"new"}]}`
+	observeCacheResponse(t, trace, ctx, beforeLoad,
+		`{"usage":{"input_tokens":1500,"input_tokens_details":{"cached_tokens":0}},"output":[{"type":"tool_search_call","execution":"client","call_id":"new"}]}`)
+	observeCacheResponse(t, trace, ctx, afterLoad,
+		`{"usage":{"input_tokens":1610,"input_tokens_details":{"cached_tokens":1497}},"output":[{"type":"tool_search_call","execution":"client","call_id":"not-returned"}]}`)
+	observeCacheResponse(t, trace, ctx, afterLoad,
+		`{"usage":{"input_tokens":1610,"input_tokens_details":{"cached_tokens":1607}}}`)
+
+	requests := collector.snapshotCacheRequests("client")
+	if len(requests) != 3 {
+		t.Fatalf("got %d requests, want 3", len(requests))
+	}
+	load := requests[1]
+	if load.ClientSearchOutputs != 1 || load.PreviousSearchInputTokens == nil ||
+		*load.PreviousSearchInputTokens != 1500 || load.ToolsChanged || load.InputPrefixChanged {
+		t.Fatalf("unexpected client load: %+v", load)
+	}
+	if replay := requests[2]; replay.ClientSearchOutputs != 0 || replay.PreviousSearchInputTokens != nil {
+		t.Fatalf("counted replay as a new client result: %+v", replay)
+	}
+	var summary prefixCacheSummary
+	summary.addSession(requests)
+	if summary.ClientSearchOutputs != 1 || summary.NativeSearchOutputs != 0 ||
+		summary.AfterNativeSearch.HitRequests != 1 || summary.AfterNativeSearchReuse == nil ||
+		*summary.AfterNativeSearchReuse != 1497.0/1500 {
+		t.Fatalf("unexpected client summary: %+v", summary)
+	}
+}
+
 func TestMissingCacheUsageIsNotZero(t *testing.T) {
 	input := 1500
 	zero := 0
@@ -84,5 +127,21 @@ func TestMissingCacheUsageIsNotZero(t *testing.T) {
 	})
 	if summary.Warm.Requests != 1 || summary.Warm.UsageRequests != 0 || summary.WarmHitRate != nil {
 		t.Fatalf("missing provider usage reported as a hit rate: %+v", summary.Warm)
+	}
+}
+
+func TestNativeSearchResultExcludedFromTrajectory(t *testing.T) {
+	msg := model.NewToolMessage("search_1", "tool_search", "{}")
+	evt := &event.Event{Response: &model.Response{Choices: []model.Choice{{Message: msg}}}}
+	if isNativeSearchResult(evt) {
+		t.Fatal("ordinary tool_search function result must reach the evaluator")
+	}
+	evt.Choices[0].Message.ProviderData = &model.ProviderData{Protocol: "openai.responses"}
+	if !isNativeSearchResult(evt) {
+		t.Fatal("native search action result should be excluded from the function trajectory")
+	}
+	evt.Choices[0].Message.ToolName = "write_file"
+	if isNativeSearchResult(evt) {
+		t.Fatal("ordinary tool result with provider data must reach the evaluator")
 	}
 }

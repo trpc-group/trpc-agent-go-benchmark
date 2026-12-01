@@ -22,6 +22,7 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/model"
 	"trpc.group/trpc-go/trpc-agent-go/model/openai"
 	"trpc.group/trpc-go/trpc-agent-go/model/openai/sdkv3/responses"
+	responsestoolsearch "trpc.group/trpc-go/trpc-agent-go/model/openai/sdkv3/responses/toolsearch"
 	"trpc.group/trpc-go/trpc-agent-go/plugin"
 	"trpc.group/trpc-go/trpc-agent-go/plugin/toolsearch"
 	"trpc.group/trpc-go/trpc-agent-go/runner"
@@ -75,14 +76,20 @@ func NewInstrumentedRunner(cfg BenchmarkConfig, collector *Collector) (runner.Ru
 	if cfg.Protocol == protocolResponses {
 		trace := newPrefixCacheTrace(collector)
 		options := []responses.Option{responses.WithOpenAIOptions(option.WithMiddleware(trace.observe), option.WithMaxRetries(0))}
-		if cfg.Mode == ModeHosted {
+		switch cfg.Mode {
+		case ModeHosted:
 			options = append(options, responses.WithHostedToolSearch())
+		case ModeClient:
+			keyword := responsestoolsearch.NewKeyword(responsestoolsearch.WithKeywordMaxResults(cfg.MaxTools))
+			options = append(options, responses.WithClientToolSearch(keyword))
+		}
+		if cfg.Mode.nativeToolSearch() {
 			for _, tl := range toolboxs.DefaultTools() {
 				agentTools = append(agentTools, deferred.Tool(tl))
 			}
 			var sets []tool.ToolSet
 			for _, box := range toolboxs.Toolboxes() {
-				sets = append(sets, deferred.ToolSet(hostedToolSet{box}))
+				sets = append(sets, deferred.ToolSet(deferredToolSet{box}))
 			}
 			agentOptions = append(agentOptions, llmagent.WithToolSets(sets))
 		}
@@ -125,22 +132,22 @@ func NewInstrumentedRunner(cfg BenchmarkConfig, collector *Collector) (runner.Ru
 	return NewCountingRunner(base, collector), nil
 }
 
-type hostedToolSet struct{ toolsearch.Toolbox }
+type deferredToolSet struct{ toolsearch.Toolbox }
 
-func (s hostedToolSet) Name() string                      { return s.Toolbox.Name }
-func (s hostedToolSet) Description() string               { return s.Toolbox.Description }
-func (s hostedToolSet) Tools(context.Context) []tool.Tool { return s.Toolbox.Tools }
-func (s hostedToolSet) Close() error                      { return nil }
+func (s deferredToolSet) Name() string                      { return s.Toolbox.Name }
+func (s deferredToolSet) Description() string               { return s.Toolbox.Description }
+func (s deferredToolSet) Tools(context.Context) []tool.Tool { return s.Toolbox.Tools }
+func (s deferredToolSet) Close() error                      { return nil }
 
 // agentToolsAndInstruction returns the tools advertised on the agent itself and
 // the system instruction for the mode. In `none` mode the agent carries the
-// entire catalog. Hosted search uses the same instruction and registers its
+// entire catalog. Native search uses the same instruction and registers its
 // deferred tools separately. Plugin modes include the catalog placeholder.
 func agentToolsAndInstruction(cfg BenchmarkConfig) ([]tool.Tool, string) {
 	if cfg.Mode == ModeNone {
 		return toolboxs.AllTools(), baselineInstruction
 	}
-	if cfg.Mode == ModeHosted {
+	if cfg.Mode.nativeToolSearch() {
 		return toolboxs.PresetTools(), baselineInstruction
 	}
 	return toolboxs.PresetTools(), searchInstruction
@@ -149,7 +156,7 @@ func agentToolsAndInstruction(cfg BenchmarkConfig) ([]tool.Tool, string) {
 // buildPlugins wires the toolsearch plugin for the keyword, embedding, and
 // dispatch modes.
 func buildPlugins(cfg BenchmarkConfig, collector *Collector) ([]plugin.Plugin, error) {
-	if cfg.Mode == ModeNone || cfg.Mode == ModeHosted {
+	if cfg.Mode == ModeNone || cfg.Mode.nativeToolSearch() {
 		return nil, nil
 	}
 

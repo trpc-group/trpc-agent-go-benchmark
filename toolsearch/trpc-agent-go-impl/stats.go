@@ -17,6 +17,7 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/event"
 	"trpc.group/trpc-go/trpc-agent-go/model"
+	"trpc.group/trpc-go/trpc-agent-go/model/openai/sdkv3/responses"
 	"trpc.group/trpc-go/trpc-agent-go/runner"
 )
 
@@ -187,7 +188,9 @@ func (r *CountingRunner) Run(
 					r.collector.AddChatUsage(sessionID, turnIndex, evt.Response.Usage)
 				}
 			}
-			out <- evt
+			if !isNativeSearchResult(evt) {
+				out <- evt
+			}
 		}
 	}()
 
@@ -195,6 +198,18 @@ func (r *CountingRunner) Run(
 }
 
 func (r *CountingRunner) Close() error { return r.base.Close() }
+
+// The trajectory evaluator correlates Go function calls with function results.
+// A native client search is a protocol action. Its result already lives in the
+// Runner's session and is measured in the HTTP trace.
+func isNativeSearchResult(evt *event.Event) bool {
+	if evt == nil || evt.Response == nil || evt.Response.Error != nil || len(evt.Choices) != 1 {
+		return false
+	}
+	msg := evt.Choices[0].Message
+	return msg.Role == model.RoleTool && msg.ToolName == responses.ToolSearchToolName &&
+		msg.ProviderData != nil && msg.ProviderData.Protocol == "openai.responses"
+}
 
 // toolSearchToolName is the name of the meta tool the toolsearch plugin exposes
 // for loading deferred tools (mirrors toolsearch.PluginName / its tool name).

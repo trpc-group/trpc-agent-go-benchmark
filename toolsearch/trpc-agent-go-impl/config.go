@@ -16,7 +16,7 @@ import (
 	"strings"
 )
 
-// Mode selects how the toolsearch plugin is wired for a benchmark run.
+// Mode selects how tools are exposed to the model for a benchmark run.
 //
 // The refactored plugin no longer has an "LLM picks top-K" mode: the model
 // itself calls the tool_search function against a namespace catalog. What varies
@@ -37,6 +37,7 @@ const (
 	ModeEmbeddingSearch Mode = "embedding"
 	ModeDispatch        Mode = "dispatch"
 	ModeHosted          Mode = "hosted"
+	ModeClient          Mode = "client"
 )
 
 func ParseMode(s string) (Mode, error) {
@@ -52,9 +53,15 @@ func ParseMode(s string) (Mode, error) {
 		return ModeDispatch, nil
 	case string(ModeHosted):
 		return ModeHosted, nil
+	case string(ModeClient):
+		return ModeClient, nil
 	default:
-		return "", fmt.Errorf("invalid mode: %q (valid: none|keyword|embedding|dispatch|hosted)", s)
+		return "", fmt.Errorf("invalid mode: %q (valid: none|keyword|embedding|dispatch|hosted|client)", s)
 	}
+}
+
+func (m Mode) nativeToolSearch() bool {
+	return m == ModeHosted || m == ModeClient
 }
 
 const (
@@ -82,8 +89,8 @@ func (c BenchmarkConfig) Validate() error {
 	default:
 		return fmt.Errorf("invalid protocol: %q (valid: chat-completions|responses)", c.Protocol)
 	}
-	if c.Mode == ModeHosted && c.Protocol != protocolResponses {
-		return fmt.Errorf("hosted mode requires -protocol responses")
+	if c.Mode.nativeToolSearch() && c.Protocol != protocolResponses {
+		return fmt.Errorf("%s mode requires -protocol responses", c.Mode)
 	}
 	if strings.TrimSpace(c.AppName) == "" {
 		return fmt.Errorf("app name is empty")
