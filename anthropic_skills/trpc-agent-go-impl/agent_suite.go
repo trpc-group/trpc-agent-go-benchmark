@@ -72,6 +72,64 @@ type usageTotals struct {
 	TotalTokens       int
 }
 
+type agentToolChoiceStats struct {
+	Benchmark     string            `json:"benchmark"`
+	Model         string            `json:"model"`
+	SkillRun      int               `json:"skill_run"`
+	WorkspaceExec int               `json:"workspace_exec"`
+	Other         int               `json:"other"`
+	Cases         map[string]string `json:"cases"`
+
+	path string
+}
+
+func newAgentToolChoiceStats(
+	path string,
+	modelName string,
+) *agentToolChoiceStats {
+	s := &agentToolChoiceStats{
+		Benchmark: "anthropic_skills_agent",
+		Model:     modelName,
+		Cases:     map[string]string{},
+		path:      path,
+	}
+	s.flush()
+	return s
+}
+
+func (s *agentToolChoiceStats) record(skillName, toolName string) {
+	if s == nil {
+		return
+	}
+	switch toolName {
+	case toolSkillRun:
+		s.SkillRun++
+	case toolWorkspaceExec:
+		s.WorkspaceExec++
+	default:
+		s.Other++
+	}
+	if s.Cases == nil {
+		s.Cases = map[string]string{}
+	}
+	s.Cases[skillName] = toolName
+	s.flush()
+}
+
+func (s *agentToolChoiceStats) flush() {
+	if s == nil || strings.TrimSpace(s.path) == "" {
+		return
+	}
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return
+	}
+	data = append(data, '\n')
+	// The metric is informational; failing to write it must not fail
+	// the suite.
+	_ = os.WriteFile(s.path, data, 0o644)
+}
+
 func checkAgentEnv(modelName string) error {
 	if strings.TrimSpace(modelName) == "" {
 		return fmt.Errorf("empty model name")
@@ -103,6 +161,20 @@ func runAgentSuite(
 	r := runner.NewRunner(defaultAppName, agt)
 	defer r.Close()
 
+	stats := newAgentToolChoiceStats(
+		filepath.Join(workRoot, "agent-tool-choice.json"),
+		modelName,
+	)
+	defer func() {
+		progressf(
+			progress,
+			"  🧭 tool_choice: skill_run=%d workspace_exec=%d other=%d",
+			stats.SkillRun,
+			stats.WorkspaceExec,
+			stats.Other,
+		)
+	}()
+
 	summaries := repo.Summaries()
 	sort.Slice(summaries, func(i, j int) bool {
 		return summaries[i].Name < summaries[j].Name
@@ -133,6 +205,7 @@ func runAgentSuite(
 				r,
 				repo,
 				s.Name,
+				stats,
 				debug,
 				progress,
 			); err != nil {
@@ -373,6 +446,7 @@ func runAgentDocCase(
 	r runner.Runner,
 	repo skillrepo.Repository,
 	skillName string,
+	stats *agentToolChoiceStats,
 	debug bool,
 	progress bool,
 ) error {
@@ -406,6 +480,9 @@ func runAgentDocCase(
 		return fmt.Errorf("%s: missing skill execution%s",
 			skillName, debugSuffix(cap, debug))
 	}
+	toolName := skillExecTool(cap.ToolCalls, skillName)
+	stats.record(skillName, toolName)
+	progressf(progress, "  🧭 %s tool_choice=%s", skillName, toolName)
 	gotDocs := listDocsCount(cap.ToolResults)
 	if gotDocs != wantDocs {
 		return fmt.Errorf("%s: doc_count=%d, want %d",
@@ -1010,6 +1087,20 @@ func isSkillExecCall(c toolCall, skillName string) bool {
 		return commandReferencesSkill(in.Command, skillName)
 	}
 	return false
+}
+
+func skillExecTool(calls []toolCall, skillName string) string {
+	for _, c := range calls {
+		if c.Name == toolSkillRun && isSkillExecCall(c, skillName) {
+			return toolSkillRun
+		}
+	}
+	for _, c := range calls {
+		if c.Name == toolWorkspaceExec && isSkillExecCall(c, skillName) {
+			return toolWorkspaceExec
+		}
+	}
+	return "other"
 }
 
 func commandReferencesSkill(command string, skillName string) bool {

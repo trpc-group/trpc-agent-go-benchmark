@@ -73,3 +73,27 @@ func TestIsSkillExecCallWorkspaceExecByCommandPath(t *testing.T) {
 	require.False(t, isSkillExecCall(call, "academy-guide-extra"))
 	require.False(t, isSkillExecCall(call, "pdf"))
 }
+
+func TestSkillExecToolPrefersSkillRun(t *testing.T) {
+	calls := []toolCall{
+		{
+			Name: toolWorkspaceExec,
+			Args: json.RawMessage(
+				`{"command":"cat skills/academy-guide/SKILL.md"}`,
+			),
+		},
+		{
+			Name: toolSkillRun,
+			Args: json.RawMessage(
+				`{"skill":"academy-guide","command":"cat SKILL.md"}`,
+			),
+		},
+	}
+
+	require.Equal(t, toolSkillRun, skillExecTool(calls, "academy-guide"))
+	require.Equal(
+		t,
+		toolWorkspaceExec,
+		skillExecTool(calls[:1], "academy-guide"),
+	)
+}
