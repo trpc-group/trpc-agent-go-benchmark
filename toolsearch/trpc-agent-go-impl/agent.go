@@ -11,6 +11,8 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"strings"
 
 	"trpc.group/trpc-go/trpc-agent-go-benchmark/toolsearch/trpc-agent-go-impl/toolboxs"
 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
@@ -123,8 +125,23 @@ func buildPlugins(cfg BenchmarkConfig, collector *Collector, chatModel model.Mod
 		opts = append(opts, toolsearch.WithInvocationMode(toolsearch.DispatchToolCalls))
 	case ModeEmbeddingSearch:
 		// Wrap the embedder so its token usage lands in the tool-search bucket.
+		// EMBEDDING_* allows the benchmark to use a gateway that is separate
+		// from the chat endpoint.
+		embedModel := strings.TrimSpace(cfg.EmbedModel)
+		if v := strings.TrimSpace(os.Getenv("EMBEDDING_MODEL")); v != "" {
+			embedModel = v
+		}
+		embedOpts := []openaiembedder.Option{
+			openaiembedder.WithModel(embedModel),
+		}
+		if v := strings.TrimSpace(os.Getenv("EMBEDDING_BASE_URL")); v != "" {
+			embedOpts = append(embedOpts, openaiembedder.WithBaseURL(v))
+		}
+		if v := strings.TrimSpace(os.Getenv("EMBEDDING_API_KEY")); v != "" {
+			embedOpts = append(embedOpts, openaiembedder.WithAPIKey(v))
+		}
 		emb := newCountingEmbedder(
-			openaiembedder.New(openaiembedder.WithModel(cfg.EmbedModel)),
+			openaiembedder.New(embedOpts...),
 			collector,
 		)
 
