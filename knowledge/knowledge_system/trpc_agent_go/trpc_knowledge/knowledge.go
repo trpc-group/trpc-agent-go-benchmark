@@ -235,15 +235,6 @@ func NewKnowledgeServiceWithConfig(cfg *ServiceConfig) (*KnowledgeService, error
 }
 
 func resolveEmbeddingClientConfig(experiment bool) embeddingClientConfig {
-	if !experiment {
-		return embeddingClientConfig{
-			model:      defaultEmbeddingModel,
-			dimensions: benchmarkEmbeddingDims,
-			apiKey:     os.Getenv("OPENAI_API_KEY"),
-			baseURL:    os.Getenv("OPENAI_BASE_URL"),
-		}
-	}
-
 	apiKey := os.Getenv("EMBEDDING_API_KEY")
 	if apiKey == "" {
 		apiKey = os.Getenv("OPENAI_API_KEY")
@@ -252,14 +243,36 @@ func resolveEmbeddingClientConfig(experiment bool) embeddingClientConfig {
 	if baseURL == "" {
 		baseURL = os.Getenv("OPENAI_BASE_URL")
 	}
+	model := getEnvOrDefault("EMBEDDING_MODEL", defaultEmbeddingModel)
+	dimensions := embeddingDimensions()
+	if !experiment {
+		return embeddingClientConfig{
+			model:      model,
+			dimensions: dimensions,
+			apiKey:     apiKey,
+			baseURL:    baseURL,
+		}
+	}
 	return embeddingClientConfig{
-		model:      getEnvOrDefault("EMBEDDING_MODEL", defaultEmbeddingModel),
-		dimensions: benchmarkEmbeddingDims,
+		model:      model,
+		dimensions: dimensions,
 		apiKey:     apiKey,
 		baseURL:    baseURL,
 		headers:    gatewayHeaders("EMBEDDING"),
 		experiment: true,
 	}
+}
+
+func embeddingDimensions() int {
+	raw := strings.TrimSpace(os.Getenv("EMBEDDING_DIMENSIONS"))
+	if raw == "" {
+		return benchmarkEmbeddingDims
+	}
+	parsed, err := strconv.Atoi(raw)
+	if err != nil || parsed <= 0 {
+		return benchmarkEmbeddingDims
+	}
+	return parsed
 }
 
 func newEmbeddingClient(cfg embeddingClientConfig) embedder.Embedder {
