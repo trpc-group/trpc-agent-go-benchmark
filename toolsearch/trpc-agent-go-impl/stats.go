@@ -39,10 +39,30 @@ func (t *Tokens) AddUsage(u *model.Usage) {
 	t.Total += u.TotalTokens
 }
 
+// SearchBackendStats measures calls made outside the main model's request loop.
+type SearchBackendStats struct {
+	Calls      int    `json:"calls"`
+	Errors     int    `json:"errors"`
+	UsageCalls int    `json:"usageCalls"`
+	DurationMs int64  `json:"durationMs"`
+	Tokens     Tokens `json:"tokens"`
+}
+
+func (s *SearchBackendStats) add(other SearchBackendStats) {
+	s.Calls += other.Calls
+	s.Errors += other.Errors
+	s.UsageCalls += other.UsageCalls
+	s.DurationMs += other.DurationMs
+	s.Tokens.Prompt += other.Tokens.Prompt
+	s.Tokens.Completion += other.Tokens.Completion
+	s.Tokens.Total += other.Tokens.Total
+}
+
 type TurnStats struct {
-	Chat       Tokens
-	ToolSearch Tokens
-	Duration   time.Duration
+	Chat          Tokens
+	ToolSearch    Tokens
+	SearchBackend SearchBackendStats
+	Duration      time.Duration
 }
 
 type Collector struct {
@@ -99,6 +119,26 @@ func (c *Collector) AddToolSearchUsage(sessionID string, turnIndex int, usage *m
 		s.Turns[turnIndex] = &TurnStats{}
 	}
 	s.Turns[turnIndex].ToolSearch.AddUsage(usage)
+}
+
+func (c *Collector) recordSearchBackend(ctx context.Context, usage *model.Usage, elapsed time.Duration, err error) {
+	sessionID, turnIndex, ok := sessionTurnFromContext(ctx)
+	if !ok || c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	turn := c.ensureSession(sessionID).Turns[turnIndex]
+	turn.SearchBackend.Calls++
+	turn.SearchBackend.DurationMs += elapsed.Milliseconds()
+	if err != nil {
+		turn.SearchBackend.Errors++
+	}
+	if usage != nil {
+		turn.SearchBackend.UsageCalls++
+		turn.SearchBackend.Tokens.AddUsage(usage)
+		turn.ToolSearch.AddUsage(usage)
+	}
 }
 
 func (c *Collector) SetTurnDuration(sessionID string, turnIndex int, d time.Duration) {

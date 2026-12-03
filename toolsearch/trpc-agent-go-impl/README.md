@@ -14,7 +14,7 @@
 - 一个常驻 preset 工具：`web_search`
 
 每个工具都是「仅元数据」（name + description），执行被打桩（返回固定 JSON），
-所以 benchmark 期间唯一的真实网络流量是模型补全本身（embedding 模式额外有向量化调用）。
+benchmark 的网络调用来自主模型，以及所选的 Embeddings 或 Decisions 后端。
 
 ### 运行
 在本目录执行：
@@ -22,25 +22,29 @@
 
 ### 重要参数
 - `-protocol`: `chat-completions | responses`，默认 `chat-completions`
-- `-mode`: `none | keyword | embedding | dispatch | hosted | client`
+- `-mode`: `none | keyword | embedding | dispatch | hosted | client | client-embedding | client-decision`
   - `none`：不启用插件，所有工具直接提供给主模型（baseline）
   - `keyword`：`NewPlugin` + `WithToolboxes`，`tool_search` 用内置关键词匹配解析 `queries`（新默认）
   - `embedding`：在 keyword 基础上加 `WithSemanticToolIndex`，`queries` 用 embedding（向量）相似度排序
   - `hosted`：Responses 原生服务端搜索，通过 `deferred` 包装同一批工具，要求 `-protocol responses`
   - `client`：对同一批延迟工具执行 Responses 原生客户端搜索，使用内置关键词 Handler，要求 `-protocol responses`，支持 `-max-tools`
+  - `client-embedding`：同一客户端流程，使用 `NewSemantic` 和 OpenAI 兼容的 Embeddings API。按余弦相似度排序，使用 Handler 默认阈值
+  - `client-decision`：同一客户端流程，使用 `NewDecision` 和 OpenAI Decisions API。每个候选对应一个 predicate，使用 Handler 默认概率阈值
   - `dispatch`：在 keyword 基础上加 `WithInvocationMode(DispatchToolCalls)`，通过 `tool_search` 和 `call_tool` 搜索和调用延迟工具
 - `-data-dir`: 默认 `../data`（读取 `<data-dir>/<app>/<evalset>.{evalset,metrics}.json`）
 - `-output-dir`: 默认 `../output`（evaluation result 落盘目录）
-- `-embed-model`: 默认 `text-embedding-3-small`（仅 `embedding` 模式使用）
+- `-embed-model`: 默认 `text-embedding-3-small`（`embedding` 和 `client-embedding`）
+- `-decision-model`: 默认 `gpt-6-luna`（`client-decision`）
 
 ### 关于重构后 API 的说明
 重构后的插件**没有了「LLM 选 top-K」模式**。旧版由一次独立的 LLM 调用从工具列表里挑选 Top-K；
 新版是**模型自己**在主对话里调用 `tool_search` 函数，针对命名空间目录检索并加载工具。因此：
 
-- `keyword` / `dispatch` 模式**不产生独立的 out-of-band LLM 调用**——其开销（携带目录的更大 prompt、
-  `tool_search` 结果、以及工具调用的 completion）已经计入 chat 桶。
-- `embedding` 模式唯一的 out-of-band 开销是 **embedding 调用**，通过 `countingEmbedder` 包装 embedder，
-  在源头把 token 记入 toolsearch 桶（不依赖插件内部已内联化、每轮重置的 usage accumulator）。
+- `keyword` / `dispatch` 的搜索由主模型发起，产生普通工具调用的模型轮次计入 `tokens.toolsearch`。
+- `embedding` 和 `client-embedding` 额外调用 Embeddings，`client-decision` 额外调用 Decisions。
+  Summary 的 `searchBackend` 单列后端调用次数、错误数、累计调用耗时与 token。仅对有 usage 的调用累计
+  token，同时记录 usage 覆盖的调用次数。后端 token 也是 `tokens.toolsearch` 的一部分。
+  Responses 的 `prefixCache` 仍只统计主模型请求。
 
 ### call_tool 模式与指标
 `dispatch` 模式下模型不按名字调用工具，而是调用包装工具 `call_tool`（真实工具名在 `arguments.tool_name`）。
@@ -50,7 +54,9 @@ tool-trajectory 指标按**工具名**匹配，因此 benchmark 注册了一个�
 
 ### 环境变量
 - `MODEL_NAME`: 未显式传 `-model` 时作为默认
-- `OPENAI_API_KEY` / `OPENAI_BASE_URL`: 取决于所用 model provider（embedding 模式还需 embedding 端点）
+- `OPENAI_API_KEY` / `OPENAI_BASE_URL`: 主模型的密钥和端点，也是搜索后端的默认配置
+- `EMBEDDING_API_KEY` / `EMBEDDING_BASE_URL`: 为 `client-embedding` 单独指定密钥和端点
+- `DECISION_API_KEY` / `DECISION_BASE_URL`: 为 `client-decision` 单独指定密钥和端点
 
 ### Responses API 前缀缓存指标
 

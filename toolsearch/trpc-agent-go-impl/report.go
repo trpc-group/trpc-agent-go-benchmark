@@ -22,10 +22,11 @@ import (
 )
 
 type Report struct {
-	Chat        Tokens
-	ToolSearch  Tokens
-	Total       Tokens
-	PrefixCache *prefixCacheSummary
+	Chat          Tokens
+	ToolSearch    Tokens
+	Total         Tokens
+	PrefixCache   *prefixCacheSummary
+	SearchBackend SearchBackendStats
 
 	turnIndexByInvocationID map[string]int
 	turnsBySessionID        map[string]map[int]TurnStats
@@ -64,6 +65,7 @@ func BuildReport(cfg BenchmarkConfig, result *evaluation.EvaluationResult, colle
 			r.PrefixCache.addSession(requests)
 		}
 		for _, ts := range snap {
+			r.SearchBackend.add(ts.SearchBackend)
 			r.Chat.Prompt += ts.Chat.Prompt
 			r.Chat.Completion += ts.Chat.Completion
 			r.Chat.Total += ts.Chat.Total
@@ -95,24 +97,26 @@ type SummaryFile struct {
 	SchemaVersion int       `json:"schemaVersion"`
 	GeneratedAt   time.Time `json:"generatedAt"`
 
-	Config      SummaryConfig       `json:"config"`
-	Result      SummaryResult       `json:"result"`
-	Tokens      SummaryTokens       `json:"tokens"`
-	Cases       []SummaryCase       `json:"cases"`
-	PrefixCache *prefixCacheSummary `json:"prefixCache,omitempty"`
+	Config        SummaryConfig       `json:"config"`
+	Result        SummaryResult       `json:"result"`
+	Tokens        SummaryTokens       `json:"tokens"`
+	Cases         []SummaryCase       `json:"cases"`
+	PrefixCache   *prefixCacheSummary `json:"prefixCache,omitempty"`
+	SearchBackend *SearchBackendStats `json:"searchBackend,omitempty"`
 }
 
 type SummaryConfig struct {
-	AppName    string `json:"appName"`
-	EvalSetID  string `json:"evalSetId"`
-	Mode       string `json:"mode"`
-	Protocol   string `json:"protocol,omitempty"`
-	ModelName  string `json:"modelName"`
-	EmbedModel string `json:"embedModel,omitempty"`
-	MaxTools   int    `json:"maxTools"`
-	NumRuns    int    `json:"numRuns"`
-	DataDir    string `json:"dataDir"`
-	OutputDir  string `json:"outputDir"`
+	AppName       string `json:"appName"`
+	EvalSetID     string `json:"evalSetId"`
+	Mode          string `json:"mode"`
+	Protocol      string `json:"protocol,omitempty"`
+	ModelName     string `json:"modelName"`
+	EmbedModel    string `json:"embedModel,omitempty"`
+	DecisionModel string `json:"decisionModel,omitempty"`
+	MaxTools      int    `json:"maxTools"`
+	NumRuns       int    `json:"numRuns"`
+	DataDir       string `json:"dataDir"`
+	OutputDir     string `json:"outputDir"`
 }
 
 type SummaryResult struct {
@@ -173,11 +177,18 @@ func BuildSummaryFile(cfg BenchmarkConfig, result *evaluation.EvaluationResult, 
 		Cases:  nil,
 	}
 
+	if cfg.Mode == ModeClientDecision {
+		s.Config.DecisionModel = cfg.DecisionModel
+	}
+
 	if report != nil {
 		s.Tokens.Chat = report.Chat
 		s.Tokens.ToolSearch = report.ToolSearch
 		s.Tokens.Total = report.Total
 		s.PrefixCache = report.PrefixCache
+		if report.SearchBackend.Calls > 0 {
+			s.SearchBackend = &report.SearchBackend
+		}
 	}
 
 	if result == nil {

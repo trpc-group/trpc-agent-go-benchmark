@@ -13,6 +13,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/openai/openai-go/v3/option"
@@ -21,6 +23,7 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 	"trpc.group/trpc-go/trpc-agent-go/model/openai"
+	"trpc.group/trpc-go/trpc-agent-go/model/openai/sdkv3/decisions"
 	"trpc.group/trpc-go/trpc-agent-go/model/openai/sdkv3/responses"
 	responsestoolsearch "trpc.group/trpc-go/trpc-agent-go/model/openai/sdkv3/responses/toolsearch"
 	"trpc.group/trpc-go/trpc-agent-go/plugin"
@@ -66,9 +69,7 @@ Tool-use policy (MANDATORY, applies to every user turn):
 `
 
 // NewInstrumentedRunner builds the benchmark runner for the configured mode.
-// It wires an embedder that folds each turn's tool_search embedding usage
-// (embedding mode only) into the collector, then wraps the runner in a
-// CountingRunner that records per-turn chat usage and wall time.
+// It records model usage, search backend usage, and per-turn wall time.
 func NewInstrumentedRunner(cfg BenchmarkConfig, collector *Collector) (runner.Runner, error) {
 	var agentOptions []llmagent.Option
 	agentTools, instruction := agentToolsAndInstruction(cfg)
@@ -82,6 +83,26 @@ func NewInstrumentedRunner(cfg BenchmarkConfig, collector *Collector) (runner.Ru
 		case ModeClient:
 			keyword := responsestoolsearch.NewKeyword(responsestoolsearch.WithKeywordMaxResults(cfg.MaxTools))
 			options = append(options, responses.WithClientToolSearch(keyword))
+		case ModeClientEmbedding:
+			embedOpts := []openaiembedder.Option{openaiembedder.WithModel(cfg.EmbedModel), openaiembedder.WithMaxRetries(0)}
+			if key := strings.TrimSpace(os.Getenv("EMBEDDING_API_KEY")); key != "" {
+				embedOpts = append(embedOpts, openaiembedder.WithAPIKey(key))
+			}
+			if baseURL := strings.TrimSpace(os.Getenv("EMBEDDING_BASE_URL")); baseURL != "" {
+				embedOpts = append(embedOpts, openaiembedder.WithBaseURL(baseURL))
+			}
+			emb := newCountingEmbedder(openaiembedder.New(embedOpts...), collector)
+			handler, err := responsestoolsearch.NewSemantic(emb, responsestoolsearch.WithSemanticMaxResults(cfg.MaxTools))
+			if err != nil {
+				return nil, fmt.Errorf("create semantic search handler: %w", err)
+			}
+			options = append(options, responses.WithClientToolSearch(handler))
+		case ModeClientDecision:
+			handler, err := newDecisionSearch(cfg, collector)
+			if err != nil {
+				return nil, err
+			}
+			options = append(options, responses.WithClientToolSearch(handler))
 		}
 		if cfg.Mode.nativeToolSearch() {
 			for _, tl := range toolboxs.DefaultTools() {
@@ -130,6 +151,28 @@ func NewInstrumentedRunner(cfg BenchmarkConfig, collector *Collector) (runner.Ru
 		runner.WithPlugins(plugins...),
 	)
 	return NewCountingRunner(base, collector), nil
+}
+
+func newDecisionSearch(cfg BenchmarkConfig, collector *Collector) (responses.ToolSearchHandler, error) {
+	var opts []option.RequestOption
+	if key := strings.TrimSpace(os.Getenv("DECISION_API_KEY")); key != "" {
+		opts = append(opts, option.WithAPIKey(key))
+	}
+	if baseURL := strings.TrimSpace(os.Getenv("DECISION_BASE_URL")); baseURL != "" {
+		opts = append(opts, option.WithBaseURL(baseURL))
+	}
+	d, err := decisions.New(cfg.DecisionModel, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("create decisions client: %w", err)
+	}
+	handler, err := responsestoolsearch.NewDecision(
+		&countingDecider{inner: d, collector: collector},
+		responsestoolsearch.WithDecisionMaxResults(cfg.MaxTools),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create decision search handler: %w", err)
+	}
+	return handler, nil
 }
 
 type deferredToolSet struct{ toolsearch.Toolbox }

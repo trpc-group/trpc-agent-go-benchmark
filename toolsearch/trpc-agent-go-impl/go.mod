@@ -4,9 +4,9 @@ go 1.25.0
 
 require (
 	github.com/openai/openai-go/v3 v3.74.0
-	trpc.group/trpc-go/trpc-agent-go v1.13.0-beta.2.0.20261201072028-b6601533ae0b
+	trpc.group/trpc-go/trpc-agent-go v1.13.0-beta.2.0.20261203014434-1a91ff120156
 	trpc.group/trpc-go/trpc-agent-go/evaluation v1.10.1-0.20260723044225-99a8667aa8ad
-	trpc.group/trpc-go/trpc-agent-go/model/openai/sdkv3 v1.13.0-beta.1.0.20261201072028-b6601533ae0b
+	trpc.group/trpc-go/trpc-agent-go/model/openai/sdkv3 v1.13.0-beta.1.0.20261203014434-1a91ff120156
 )
 
 require (
