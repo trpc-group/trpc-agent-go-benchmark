@@ -115,6 +115,8 @@ def build_run_manifest(
     dataset_name: str,
     retrieval_k: int,
     skip_load: bool,
+    qa_offset: int = 0,
+    qa_limit: int = 0,
 ) -> Dict[str, Any]:
     """Build a manifest capturing all key configuration for reproducibility."""
     from util import get_config
@@ -131,6 +133,8 @@ def build_run_manifest(
         "embedding_model": config.get("embedding_model", ""),
         "retrieval_k": retrieval_k,
         "skip_load": skip_load,
+        "qa_offset": qa_offset,
+        "qa_limit": qa_limit,
     }
 
 
@@ -146,6 +150,8 @@ def run_evaluation(
     kb_name: str = "unknown",
     evaluator_name: str = "unknown",
     dataset_name: str = "unknown",
+    qa_offset: int = 0,
+    qa_limit: int = 0,
 ) -> str:
     """
     Run RAG evaluation with specified evaluator.
@@ -173,6 +179,8 @@ def run_evaluation(
         dataset_name=dataset_name,
         retrieval_k=retrieval_k,
         skip_load=skip_load,
+        qa_offset=qa_offset,
+        qa_limit=qa_limit,
     )
     print("📋 Run Manifest:")
     for k, v in manifest.items():
@@ -182,6 +190,10 @@ def run_evaluation(
     # Step 1: Load QA items
     print("1. Loading QA items...")
     qa_items = dataset.load_qa_items()
+    if qa_offset:
+        qa_items = qa_items[qa_offset:]
+    if qa_limit:
+        qa_items = qa_items[:qa_limit]
     print(f"   Loaded {len(qa_items)} QA items.\n")
 
     # Step 2: Load documents if needed
@@ -419,6 +431,18 @@ def main():
         default=30,
         help="Number of concurrent workers for evaluation (default: 30)",
     )
+    parser.add_argument(
+        "--qa-offset",
+        type=int,
+        default=0,
+        help="QA offset for sharded runs (default: 0)",
+    )
+    parser.add_argument(
+        "--qa-limit",
+        type=int,
+        default=0,
+        help="Maximum QA items for sharded runs (0 = all)",
+    )
     args = parser.parse_args()
 
     # Initialize dataset
@@ -480,6 +504,8 @@ def main():
         kb_name=args.kb,
         evaluator_name=args.evaluator,
         dataset_name=args.dataset,
+        qa_offset=args.qa_offset,
+        qa_limit=args.qa_limit,
     )
 
 
