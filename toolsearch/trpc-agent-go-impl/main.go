@@ -37,15 +37,17 @@ const (
 
 func main() {
 	var (
-		flagModel      = flag.String("model", defaultModelName(), "chat model name (e.g. deepseek-chat, gpt-4o-mini)")
-		flagMode       = flag.String("mode", string(ModeKeywordSearch), "toolsearch mode: none | keyword | embedding | dispatch")
-		flagMaxTools   = flag.Int("max-tools", 3, "max tools selected by toolsearch")
-		flagEmbedModel = flag.String("embed-model", "text-embedding-3-small", "embedding model name (embedding mode)")
-		flagDataDir    = flag.String("data-dir", "../data", "base dir for evalset/metrics")
-		flagOutputDir  = flag.String("output-dir", "../output", "output dir for eval results")
-		flagEvalSetID  = flag.String("evalset", defaultEvalSetID, "eval set id")
-		flagAppName    = flag.String("app", defaultAppName, "app name")
-		flagNumRuns    = flag.Int("num-runs", 1, "evaluation runs (>=1)")
+		flagModel         = flag.String("model", defaultModelName(), "chat model name (e.g. deepseek-chat, gpt-4o-mini)")
+		flagProtocol      = flag.String("protocol", protocolChatCompletions, "model protocol: chat-completions | responses")
+		flagMode          = flag.String("mode", string(ModeKeywordSearch), "toolsearch mode: none | keyword | embedding | dispatch | hosted | client | client-embedding | client-decision")
+		flagMaxTools      = flag.Int("max-tools", 3, "max tools selected by toolsearch")
+		flagEmbedModel    = flag.String("embed-model", "text-embedding-3-small", "embedding model name (embedding and client-embedding modes)")
+		flagDecisionModel = flag.String("decision-model", "gpt-6-luna", "OpenAI Decisions model name (client-decision mode)")
+		flagDataDir       = flag.String("data-dir", "../data", "base dir for evalset/metrics")
+		flagOutputDir     = flag.String("output-dir", "../output", "output dir for eval results")
+		flagEvalSetID     = flag.String("evalset", defaultEvalSetID, "eval set id")
+		flagAppName       = flag.String("app", defaultAppName, "app name")
+		flagNumRuns       = flag.Int("num-runs", 1, "evaluation runs (>=1)")
 	)
 	flag.Parse()
 
@@ -65,20 +67,22 @@ func main() {
 	}
 
 	cfg := BenchmarkConfig{
-		AppName:    strings.TrimSpace(*flagAppName),
-		EvalSetID:  strings.TrimSpace(*flagEvalSetID),
-		DataDir:    dataDir,
-		OutputDir:  outputDir,
-		NumRuns:    *flagNumRuns,
-		ModelName:  strings.TrimSpace(*flagModel),
-		Mode:       mode,
-		MaxTools:   *flagMaxTools,
-		EmbedModel: strings.TrimSpace(*flagEmbedModel),
+		AppName:       strings.TrimSpace(*flagAppName),
+		Protocol:      strings.TrimSpace(*flagProtocol),
+		EvalSetID:     strings.TrimSpace(*flagEvalSetID),
+		DataDir:       dataDir,
+		OutputDir:     outputDir,
+		NumRuns:       *flagNumRuns,
+		ModelName:     strings.TrimSpace(*flagModel),
+		Mode:          mode,
+		MaxTools:      *flagMaxTools,
+		EmbedModel:    strings.TrimSpace(*flagEmbedModel),
+		DecisionModel: strings.TrimSpace(*flagDecisionModel),
 	}
 	must(cfg.Validate(), "config")
 
 	log.Printf("=== toolsearch benchmark (evaluation) ===")
-	log.Printf("app=%s evalset=%s mode=%s model=%s", cfg.AppName, cfg.EvalSetID, cfg.Mode, cfg.ModelName)
+	log.Printf("app=%s evalset=%s protocol=%s mode=%s model=%s", cfg.AppName, cfg.EvalSetID, cfg.Protocol, cfg.Mode, cfg.ModelName)
 	log.Printf("dataDir=%s outputDir=%s", cfg.DataDir, cfg.OutputDir)
 
 	ctx := context.Background()
@@ -137,6 +141,13 @@ func main() {
 		report.ToolSearch.Prompt, report.ToolSearch.Completion, report.ToolSearch.Total,
 		report.Total.Total,
 	)
+
+	if cache := report.PrefixCache; cache != nil {
+		if rate := cache.WarmHitRate; rate != nil {
+			log.Printf("prefix cache: warm input=%d cached=%d (%.2f%%) tool menu changes=%d history prefix changes=%d",
+				cache.Warm.InputTokens, cache.Warm.CachedTokens, *rate*100, cache.ToolsChanges, cache.InputPrefixChanges)
+		}
+	}
 
 	PrintCaseReport(result, report)
 }

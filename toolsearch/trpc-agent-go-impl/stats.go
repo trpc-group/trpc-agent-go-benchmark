@@ -17,6 +17,7 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/event"
 	"trpc.group/trpc-go/trpc-agent-go/model"
+	"trpc.group/trpc-go/trpc-agent-go/model/openai/sdkv3/responses"
 	"trpc.group/trpc-go/trpc-agent-go/runner"
 )
 
@@ -38,10 +39,30 @@ func (t *Tokens) AddUsage(u *model.Usage) {
 	t.Total += u.TotalTokens
 }
 
+// SearchBackendStats measures calls made outside the main model's request loop.
+type SearchBackendStats struct {
+	Calls      int    `json:"calls"`
+	Errors     int    `json:"errors"`
+	UsageCalls int    `json:"usageCalls"`
+	DurationMs int64  `json:"durationMs"`
+	Tokens     Tokens `json:"tokens"`
+}
+
+func (s *SearchBackendStats) add(other SearchBackendStats) {
+	s.Calls += other.Calls
+	s.Errors += other.Errors
+	s.UsageCalls += other.UsageCalls
+	s.DurationMs += other.DurationMs
+	s.Tokens.Prompt += other.Tokens.Prompt
+	s.Tokens.Completion += other.Tokens.Completion
+	s.Tokens.Total += other.Tokens.Total
+}
+
 type TurnStats struct {
-	Chat       Tokens
-	ToolSearch Tokens
-	Duration   time.Duration
+	Chat          Tokens
+	ToolSearch    Tokens
+	SearchBackend SearchBackendStats
+	Duration      time.Duration
 }
 
 type Collector struct {
@@ -50,8 +71,9 @@ type Collector struct {
 }
 
 type SessionStats struct {
-	NextTurn int
-	Turns    map[int]*TurnStats
+	NextTurn      int
+	Turns         map[int]*TurnStats
+	cacheRequests []prefixCacheRequest
 }
 
 func NewCollector() *Collector {
@@ -99,6 +121,26 @@ func (c *Collector) AddToolSearchUsage(sessionID string, turnIndex int, usage *m
 	s.Turns[turnIndex].ToolSearch.AddUsage(usage)
 }
 
+func (c *Collector) recordSearchBackend(ctx context.Context, usage *model.Usage, elapsed time.Duration, err error) {
+	sessionID, turnIndex, ok := sessionTurnFromContext(ctx)
+	if !ok || c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	turn := c.ensureSession(sessionID).Turns[turnIndex]
+	turn.SearchBackend.Calls++
+	turn.SearchBackend.DurationMs += elapsed.Milliseconds()
+	if err != nil {
+		turn.SearchBackend.Errors++
+	}
+	if usage != nil {
+		turn.SearchBackend.UsageCalls++
+		turn.SearchBackend.Tokens.AddUsage(usage)
+		turn.ToolSearch.AddUsage(usage)
+	}
+}
+
 func (c *Collector) SetTurnDuration(sessionID string, turnIndex int, d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -124,6 +166,22 @@ func (c *Collector) Snapshot(sessionID string) map[int]TurnStats {
 		out[k] = *v
 	}
 	return out
+}
+
+func (c *Collector) recordCacheRequest(sessionID string, request prefixCacheRequest) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	session := c.ensureSession(sessionID)
+	session.cacheRequests = append(session.cacheRequests, request)
+}
+
+func (c *Collector) snapshotCacheRequests(sessionID string) []prefixCacheRequest {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if session := c.sessions[sessionID]; session != nil {
+		return append([]prefixCacheRequest(nil), session.cacheRequests...)
+	}
+	return nil
 }
 
 // CountingRunner wraps a runner and collects per-turn token usage and duration.
@@ -170,7 +228,9 @@ func (r *CountingRunner) Run(
 					r.collector.AddChatUsage(sessionID, turnIndex, evt.Response.Usage)
 				}
 			}
-			out <- evt
+			if !isNativeSearchResult(evt) {
+				out <- evt
+			}
 		}
 	}()
 
@@ -178,6 +238,18 @@ func (r *CountingRunner) Run(
 }
 
 func (r *CountingRunner) Close() error { return r.base.Close() }
+
+// The trajectory evaluator correlates Go function calls with function results.
+// A native client search is a protocol action. Its result already lives in the
+// Runner's session and is measured in the HTTP trace.
+func isNativeSearchResult(evt *event.Event) bool {
+	if evt == nil || evt.Response == nil || evt.Response.Error != nil || len(evt.Choices) != 1 {
+		return false
+	}
+	msg := evt.Choices[0].Message
+	return msg.Role == model.RoleTool && msg.ToolName == responses.ToolSearchToolName &&
+		msg.ProviderData != nil && msg.ProviderData.Protocol == "openai.responses"
+}
 
 // toolSearchToolName is the name of the meta tool the toolsearch plugin exposes
 // for loading deferred tools (mirrors toolsearch.PluginName / its tool name).

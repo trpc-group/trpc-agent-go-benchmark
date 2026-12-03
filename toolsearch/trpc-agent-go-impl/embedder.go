@@ -11,23 +11,13 @@ package main
 
 import (
 	"context"
+	"time"
 
 	"trpc.group/trpc-go/trpc-agent-go/knowledge/embedder"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 )
 
-// countingEmbedder wraps an embedder.Embedder and folds every embedding call's
-// token usage into the collector, attributed to the current session/turn read
-// from the context.
-//
-// In the refactored plugin the tool_search function is called inline by the main
-// model as an ordinary tool, so the keyword and dispatch modes add NO separate
-// out-of-band LLM call — their overhead is already captured in the chat bucket
-// (a larger prompt carrying the catalog + the tool_search result, plus the extra
-// completion for the tool call). Embedding is the ONLY out-of-band cost, and it
-// only occurs in embedding mode. Counting it at the embedder is therefore both
-// sufficient and robust: it does not depend on the plugin's internal per-turn
-// usage accumulator, which is re-seeded every model call.
+// countingEmbedder records embedding calls and usage in the current benchmark turn.
 type countingEmbedder struct {
 	inner     embedder.Embedder
 	collector *Collector
@@ -38,8 +28,7 @@ func newCountingEmbedder(inner embedder.Embedder, collector *Collector) *countin
 }
 
 func (e *countingEmbedder) GetEmbedding(ctx context.Context, text string) ([]float64, error) {
-	vec, usage, err := e.inner.GetEmbeddingWithUsage(ctx, text)
-	e.record(ctx, usage)
+	vec, _, err := e.GetEmbeddingWithUsage(ctx, text)
 	return vec, err
 }
 
@@ -47,22 +36,18 @@ func (e *countingEmbedder) GetEmbeddingWithUsage(
 	ctx context.Context,
 	text string,
 ) ([]float64, map[string]any, error) {
+	start := time.Now()
 	vec, usage, err := e.inner.GetEmbeddingWithUsage(ctx, text)
-	e.record(ctx, usage)
+	e.collector.recordSearchBackend(ctx, embeddingUsage(usage), time.Since(start), err)
 	return vec, usage, err
 }
 
 func (e *countingEmbedder) GetDimensions() int { return e.inner.GetDimensions() }
 
-// record attributes an embedder usage map to the current turn's tool-search
-// bucket. Embedders may report token counts as int, int64, or float64.
-func (e *countingEmbedder) record(ctx context.Context, m map[string]any) {
-	if m == nil || e.collector == nil {
-		return
-	}
-	sessionID, turnIndex, ok := sessionTurnFromContext(ctx)
-	if !ok {
-		return
+// embeddingUsage normalizes the embedder's token counts for the report.
+func embeddingUsage(m map[string]any) *model.Usage {
+	if m["prompt_tokens"] == nil && m["total_tokens"] == nil {
+		return nil
 	}
 	usage := &model.Usage{
 		PromptTokens: usageTokens(m["prompt_tokens"]),
@@ -76,7 +61,7 @@ func (e *countingEmbedder) record(ctx context.Context, m map[string]any) {
 	if usage.TotalTokens == 0 && usage.PromptTokens > 0 {
 		usage.TotalTokens = usage.PromptTokens
 	}
-	e.collector.AddToolSearchUsage(sessionID, turnIndex, usage)
+	return usage
 }
 
 // usageTokens coerces an embedder usage value (int / int64 / float64) to int.
