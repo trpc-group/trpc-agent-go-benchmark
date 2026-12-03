@@ -169,8 +169,15 @@ func runSkillInvariants(
 ) error {
 	outFile := fmt.Sprintf("%s/%s_ok.txt", outPrefix, skillName)
 	probe := probePath(repo, skillName)
+	sourceSkill := ""
+	if root, err := repo.Path(skillName); err == nil {
+		candidate := filepath.Join(root, skillDefinitionFile)
+		if _, err := os.Stat(candidate); err == nil {
+			sourceSkill = candidate
+		}
+	}
 
-	cmd := invariantsCommand(outFile, probe)
+	cmd := invariantsCommand(outFile, probe, sourceSkill)
 	out, err := runSkill(
 		ctx,
 		rt,
@@ -226,7 +233,7 @@ func probePath(repo skillrepo.Repository, skillName string) string {
 	return ""
 }
 
-func invariantsCommand(outFile string, probe string) string {
+func invariantsCommand(outFile string, probe string, sourceSkill string) string {
 	var sb strings.Builder
 	sb.WriteString("set -e; ")
 	sb.WriteString("test -L out; test -L work; test -L inputs; ")
@@ -244,12 +251,28 @@ func invariantsCommand(outFile string, probe string) string {
 	sb.WriteString(shellQuote(outFile))
 	sb.WriteString("; printf OK > ")
 	sb.WriteString(shellQuote(filepath.Join(venvDir, "bench.txt")))
-	sb.WriteString("; set +e; (echo no >> ")
-	sb.WriteString(skillDefinitionFile)
-	sb.WriteString(") 2>/dev/null; ")
-	sb.WriteString("code=$?; set -e; ")
-	sb.WriteString("if [ \"$code\" -eq 0 ]; then exit 1; fi; ")
-	sb.WriteString("printf OK")
+	if strings.TrimSpace(sourceSkill) != "" {
+		// skill_run used to stage a read-only tree, so writing SKILL.md had
+		// to fail. Newer frameworks stage a writable working copy instead.
+		// Accept both: when the write succeeds, the original skill file must
+		// remain unchanged.
+		sb.WriteString("; before=$(mktemp); cp ")
+		sb.WriteString(shellQuote(sourceSkill))
+		sb.WriteString(" \"$before\"; set +e; (echo no >> ")
+		sb.WriteString(skillDefinitionFile)
+		sb.WriteString(") 2>/dev/null; ")
+		sb.WriteString("code=$?; set -e; ")
+		sb.WriteString("if [ \"$code\" -eq 0 ]; then cmp -s ")
+		sb.WriteString(shellQuote(sourceSkill))
+		sb.WriteString(" \"$before\" || exit 1; fi; rm -f \"$before\"")
+	} else {
+		sb.WriteString("; set +e; (echo no >> ")
+		sb.WriteString(skillDefinitionFile)
+		sb.WriteString(") 2>/dev/null; ")
+		sb.WriteString("code=$?; set -e; ")
+		sb.WriteString("if [ \"$code\" -eq 0 ]; then exit 1; fi")
+	}
+	sb.WriteString("; printf OK")
 	return sb.String()
 }
 
