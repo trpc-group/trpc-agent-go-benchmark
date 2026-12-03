@@ -149,13 +149,9 @@ func runInternalCommsSelectDocsOnce(
 			debugSuffix(cap, debug),
 		)
 	}
-	if !hasSkillToolCall(
-		cap.ToolCalls,
-		toolSkillRun,
-		skillInternalComms,
-	) {
+	if !hasSkillExecCall(cap.ToolCalls, skillInternalComms) {
 		return cap, dur, fmt.Errorf(
-			"internal-comms: missing skill_run%s",
+			"internal-comms: missing skill execution%s",
 			debugSuffix(cap, debug),
 		)
 	}

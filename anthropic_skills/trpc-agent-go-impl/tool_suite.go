@@ -60,6 +60,17 @@ type skillRunResult struct {
 	OutputFiles []skillRunFile `json:"output_files"`
 }
 
+type workspaceExecArgs struct {
+	Command string `json:"command"`
+	Cwd     string `json:"cwd"`
+}
+
+type workspaceExecResult struct {
+	ExitCode int    `json:"exit_code"`
+	Output   string `json:"output"`
+	Status   string `json:"status"`
+}
+
 func runToolSuite(
 	repo skillrepo.Repository,
 	exec codeexecutor.CodeExecutor,

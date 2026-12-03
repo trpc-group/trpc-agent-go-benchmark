@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -401,8 +402,8 @@ func runAgentDocCase(
 		return fmt.Errorf("%s: missing skill_list_docs%s",
 			skillName, debugSuffix(cap, debug))
 	}
-	if !hasSkillToolCall(cap.ToolCalls, toolSkillRun, skillName) {
-		return fmt.Errorf("%s: missing skill_run%s",
+	if !hasSkillExecCall(cap.ToolCalls, skillName) {
+		return fmt.Errorf("%s: missing skill execution%s",
 			skillName, debugSuffix(cap, debug))
 	}
 	gotDocs := listDocsCount(cap.ToolResults)
@@ -512,9 +513,8 @@ func runInternalCommsSelectDocsCase(
 		return fmt.Errorf("internal-comms: missing skill_select_docs%s",
 			debugSuffix(cap, debug))
 	}
-	if !hasSkillToolCall(cap.ToolCalls, toolSkillRun,
-		skillInternalComms) {
-		return fmt.Errorf("internal-comms: missing skill_run%s",
+	if !hasSkillExecCall(cap.ToolCalls, skillInternalComms) {
+		return fmt.Errorf("internal-comms: missing skill execution%s",
 			debugSuffix(cap, debug))
 	}
 	gotLines, ok := formatLinesFromLastSkillRun(cap.ToolResults)
@@ -575,14 +575,7 @@ func requireSuccessfulSkillRun(
 		last  error
 	)
 	for _, c := range cap.ToolCalls {
-		if c.Name != toolSkillRun {
-			continue
-		}
-		var in skillRunArgs
-		if err := json.Unmarshal(c.Args, &in); err != nil {
-			continue
-		}
-		if in.Skill != skillName {
+		if !isSkillExecCall(c, skillName) {
 			continue
 		}
 		found = true
@@ -591,24 +584,24 @@ func requireSuccessfulSkillRun(
 			runToolCall{ID: c.ID},
 		)
 		if !ok {
-			last = fmt.Errorf("missing tool result for skill_run %q",
+			last = fmt.Errorf("missing tool result for skill execution %q",
 				skillName)
 			continue
 		}
-		var rr skillRunResult
-		if err := json.Unmarshal([]byte(res.Content), &rr); err != nil {
-			last = fmt.Errorf("invalid skill_run result for %q: %w",
-				skillName, err)
+		_, exitCode, timedOut, ok := skillExecOutput(res.Name, res.Content)
+		if !ok {
+			last = fmt.Errorf("invalid skill execution result for %q",
+				skillName)
 			continue
 		}
-		if rr.ExitCode == 0 && !rr.TimedOut {
+		if exitCode == 0 && !timedOut {
 			return nil
 		}
-		last = fmt.Errorf("skill_run failed for %q: exit=%d timeout=%t",
-			skillName, rr.ExitCode, rr.TimedOut)
+		last = fmt.Errorf("skill execution failed for %q: exit=%d timeout=%t",
+			skillName, exitCode, timedOut)
 	}
 	if !found {
-		return fmt.Errorf("missing skill_run %q%s",
+		return fmt.Errorf("missing skill execution %q%s",
 			skillName, debugSuffix(cap, debug))
 	}
 	if last != nil {
@@ -617,20 +610,20 @@ func requireSuccessfulSkillRun(
 		}
 		return last
 	}
-	return fmt.Errorf("missing skill_run result %q%s",
+	return fmt.Errorf("missing skill execution result %q%s",
 		skillName, debugSuffix(cap, debug))
 }
 
 func headingFromLastSkillRun(results []toolResult) (string, bool) {
 	for i := len(results) - 1; i >= 0; i-- {
-		if results[i].Name != toolSkillRun {
+		stdout, _, _, ok := skillExecOutput(
+			results[i].Name,
+			results[i].Content,
+		)
+		if !ok {
 			continue
 		}
-		var rr skillRunResult
-		if err := json.Unmarshal([]byte(results[i].Content), &rr); err != nil {
-			continue
-		}
-		h := headingFromStdout(rr.Stdout)
+		h := headingFromStdout(stdout)
 		if h != "" {
 			return h, true
 		}
@@ -655,15 +648,15 @@ func headingFromStdout(stdout string) string {
 
 func formatLinesFromLastSkillRun(results []toolResult) ([]string, bool) {
 	for i := len(results) - 1; i >= 0; i-- {
-		if results[i].Name != toolSkillRun {
-			continue
-		}
-		var rr skillRunResult
-		if err := json.Unmarshal([]byte(results[i].Content), &rr); err != nil {
+		stdout, _, _, ok := skillExecOutput(
+			results[i].Name,
+			results[i].Content,
+		)
+		if !ok {
 			continue
 		}
 		var out []string
-		for _, line := range strings.Split(rr.Stdout, "\n") {
+		for _, line := range strings.Split(stdout, "\n") {
 			s := strings.TrimSpace(line)
 			if s == "" {
 				continue
@@ -992,6 +985,56 @@ func hasSkillToolCall(
 	return false
 }
 
+func hasSkillExecCall(calls []toolCall, skillName string) bool {
+	for _, c := range calls {
+		if isSkillExecCall(c, skillName) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSkillExecCall(c toolCall, skillName string) bool {
+	switch c.Name {
+	case toolSkillRun:
+		var in skillRunArgs
+		return json.Unmarshal(c.Args, &in) == nil && in.Skill == skillName
+	case toolWorkspaceExec:
+		var in workspaceExecArgs
+		return json.Unmarshal(c.Args, &in) == nil &&
+			skillCwdMatches(in.Cwd, skillName)
+	}
+	return false
+}
+
+func skillCwdMatches(cwd string, skillName string) bool {
+	cwd = path.Clean(strings.TrimSpace(cwd))
+	want := path.Join("skills", skillName)
+	return cwd == want || strings.HasSuffix(cwd, "/"+want)
+}
+
+func skillExecOutput(
+	name string,
+	content string,
+) (string, int, bool, bool) {
+	switch name {
+	case toolSkillRun:
+		var rr skillRunResult
+		if err := json.Unmarshal([]byte(content), &rr); err != nil {
+			return "", 0, false, false
+		}
+		return rr.Stdout, rr.ExitCode, rr.TimedOut, true
+	case toolWorkspaceExec:
+		var rr workspaceExecResult
+		if err := json.Unmarshal([]byte(content), &rr); err != nil {
+			return "", 0, false, false
+		}
+		timedOut := rr.Status == "timed_out" || rr.Status == "timeout"
+		return rr.Output, rr.ExitCode, timedOut, true
+	}
+	return "", 0, false, false
+}
+
 func hasSelectDocsCall(
 	calls []toolCall,
 	skillName string,
@@ -1263,21 +1306,25 @@ func assertSkillRun(
 		commandMustContain,
 	)
 	if !ok {
-		return fmt.Errorf("missing skill_run for %q", skillName)
+		return fmt.Errorf("missing skill execution for %q", skillName)
 	}
 	res, ok := toolResultForCall(cap.ToolResults, call)
 	if !ok {
-		return fmt.Errorf("missing tool result for skill_run %q", skillName)
+		return fmt.Errorf("missing tool result for skill execution %q",
+			skillName)
 	}
-	var rr skillRunResult
-	if err := json.Unmarshal([]byte(res.Content), &rr); err != nil {
-		return fmt.Errorf("invalid skill_run result: %w", err)
+	stdout, exitCode, timedOut, ok := skillExecOutput(
+		res.Name,
+		res.Content,
+	)
+	if !ok {
+		return fmt.Errorf("invalid skill execution result")
 	}
-	if rr.ExitCode != 0 || rr.TimedOut {
-		return fmt.Errorf("bad skill_run result: exit=%d timeout=%t",
-			rr.ExitCode, rr.TimedOut)
+	if exitCode != 0 || timedOut {
+		return fmt.Errorf("bad skill execution result: exit=%d timeout=%t",
+			exitCode, timedOut)
 	}
-	if !strings.Contains(rr.Stdout, stdoutMustContain) {
+	if !strings.Contains(stdout, stdoutMustContain) {
 		return fmt.Errorf("missing stdout marker %q", stdoutMustContain)
 	}
 	return nil
@@ -1289,23 +1336,33 @@ func findSkillRunCall(
 	commandMustContain string,
 ) (runToolCall, bool) {
 	for _, c := range calls {
-		if c.Name != toolSkillRun {
+		if !isSkillExecCall(c, skillName) {
 			continue
 		}
-		var in skillRunArgs
-		if err := json.Unmarshal(c.Args, &in); err != nil {
-			continue
-		}
-		if in.Skill != skillName {
+		var command string
+		switch c.Name {
+		case toolSkillRun:
+			var in skillRunArgs
+			if err := json.Unmarshal(c.Args, &in); err != nil {
+				continue
+			}
+			command = in.Command
+		case toolWorkspaceExec:
+			var in workspaceExecArgs
+			if err := json.Unmarshal(c.Args, &in); err != nil {
+				continue
+			}
+			command = in.Command
+		default:
 			continue
 		}
 		if strings.TrimSpace(commandMustContain) != "" &&
-			!strings.Contains(in.Command, commandMustContain) {
+			!strings.Contains(command, commandMustContain) {
 			continue
 		}
 		return runToolCall{
 			ID:      c.ID,
-			Command: in.Command,
+			Command: command,
 		}, true
 	}
 	return runToolCall{}, false
@@ -1317,13 +1374,15 @@ func toolResultForCall(
 ) (toolResult, bool) {
 	if strings.TrimSpace(call.ID) != "" {
 		for _, r := range results {
-			if r.ToolID == call.ID && r.Name == toolSkillRun {
+			if r.ToolID == call.ID &&
+				(r.Name == toolSkillRun || r.Name == toolWorkspaceExec) {
 				return r, true
 			}
 		}
 	}
 	for i := len(results) - 1; i >= 0; i-- {
-		if results[i].Name == toolSkillRun {
+		if results[i].Name == toolSkillRun ||
+			results[i].Name == toolWorkspaceExec {
 			return results[i], true
 		}
 	}
