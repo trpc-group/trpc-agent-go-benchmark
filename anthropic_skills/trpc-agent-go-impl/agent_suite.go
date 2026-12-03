@@ -1001,10 +1001,35 @@ func isSkillExecCall(c toolCall, skillName string) bool {
 		return json.Unmarshal(c.Args, &in) == nil && in.Skill == skillName
 	case toolWorkspaceExec:
 		var in workspaceExecArgs
-		return json.Unmarshal(c.Args, &in) == nil &&
-			skillCwdMatches(in.Cwd, skillName)
+		if json.Unmarshal(c.Args, &in) != nil {
+			return false
+		}
+		if skillCwdMatches(in.Cwd, skillName) {
+			return true
+		}
+		return commandReferencesSkill(in.Command, skillName)
 	}
 	return false
+}
+
+func commandReferencesSkill(command string, skillName string) bool {
+	want := path.Join("skills", skillName)
+	rest := strings.TrimSpace(command)
+	for {
+		idx := strings.Index(rest, want)
+		if idx < 0 {
+			return false
+		}
+		rest = rest[idx+len(want):]
+		if rest == "" {
+			return true
+		}
+		switch rest[0] {
+		case '/', '\\', ' ', '\t', '\n', '\'', '"',
+			';', '&', '|', ')', '>', '<':
+			return true
+		}
+	}
 }
 
 func skillCwdMatches(cwd string, skillName string) bool {

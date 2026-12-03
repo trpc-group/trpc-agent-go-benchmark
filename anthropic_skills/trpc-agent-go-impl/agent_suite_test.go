@@ -11,6 +11,7 @@
 package main
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -57,4 +58,18 @@ func TestAccumulateUsage_EmptyIDCountsEveryTime(t *testing.T) {
 	require.Equal(t, 2, totals.PromptTokens)
 	require.Equal(t, 2, totals.CompletionTokens)
 	require.Equal(t, 4, totals.TotalTokens)
+}
+
+func TestIsSkillExecCallWorkspaceExecByCommandPath(t *testing.T) {
+	call := toolCall{
+		Name: toolWorkspaceExec,
+		Args: json.RawMessage(
+			`{"command":"grep -E '^[[:space:]]*#' ` +
+				`skills/academy-guide/SKILL.md | head -n 1"}`,
+		),
+	}
+
+	require.True(t, isSkillExecCall(call, "academy-guide"))
+	require.False(t, isSkillExecCall(call, "academy-guide-extra"))
+	require.False(t, isSkillExecCall(call, "pdf"))
 }
