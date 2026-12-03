@@ -445,16 +445,35 @@ func runDocxOOXMLCase(
 		"d=Document(); d.add_paragraph('Hello'); " +
 		"d.save(" + repr(docFile) + ")\n"
 
+	unpackCode := "import sys,zipfile\n" +
+		"zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])\n"
+
+	packCode := "import os,sys,zipfile\n" +
+		"root,out=sys.argv[1],sys.argv[2]\n" +
+		"with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:\n" +
+		"  for dp,_,fs in os.walk(root):\n" +
+		"    for f in fs:\n" +
+		"      p=os.path.join(dp,f)\n" +
+		"      z.write(p,os.path.relpath(p,root))\n"
+
+	// The docx skill no longer ships ooxml/scripts/unpack.py and pack.py;
+	// its SKILL.md now uses zipfile to unpack and zip to repack. Keep the
+	// round-trip but drive it with zipfile so the case survives layout drift.
+	mergeRuns := "if [ -f scripts/merge_runs.py ]; then " +
+		pyPath + " scripts/merge_runs.py " +
+		shellQuote(unpacked) + "; fi"
+
 	cmd := "set -e; mkdir -p " + shellQuote(outPrefix) + "; " +
 		pythonCmd + " -m venv " + venvDir + " && " +
 		pipPath + " install --disable-pip-version-check " +
 		"--no-input defusedxml python-docx && " +
 		pyPath + " -c " + shellQuote(helloCode) + " && " +
-		pyPath + " ooxml/scripts/unpack.py " +
+		pyPath + " -c " + shellQuote(unpackCode) + " " +
 		shellQuote(docFile) + " " + shellQuote(unpacked) + " && " +
-		pyPath + " ooxml/scripts/pack.py " +
+		mergeRuns + " && " +
+		pyPath + " -c " + shellQuote(packCode) + " " +
 		shellQuote(unpacked) + " " + shellQuote(repacked) + " && " +
-		pyPath + " ooxml/scripts/unpack.py " +
+		pyPath + " -c " + shellQuote(unpackCode) + " " +
 		shellQuote(repacked) + " " + shellQuote(unpacked+"2") +
 		" >/dev/null 2>&1; " +
 		"grep -q " + shellQuote(">Hello<") + " " +
@@ -512,9 +531,11 @@ func runPptxInventoryCase(
 		pipPath + " install --disable-pip-version-check " +
 		"--no-input defusedxml python-pptx pillow && " +
 		pyPath + " -c " + shellQuote(makePPTX) + " && " +
-		pyPath + " scripts/inventory.py " +
-		shellQuote(pptxFile) + " " + shellQuote(invFile) +
-		" >/dev/null 2>&1; " +
+		"if [ -f scripts/slide_text.py ]; then " +
+		pyPath + " scripts/slide_text.py " + shellQuote(pptxFile) +
+		" > " + shellQuote(invFile) + "; else " +
+		pyPath + " scripts/inventory.py " + shellQuote(pptxFile) +
+		" " + shellQuote(invFile) + "; fi && " +
 		"grep -q " + shellQuote("Hello") + " " +
 		shellQuote(invFile) + " && " +
 		"printf OK > " + shellQuote(outFile)
