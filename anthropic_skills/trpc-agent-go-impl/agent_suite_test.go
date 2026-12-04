@@ -12,11 +12,14 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"trpc.group/trpc-go/trpc-agent-go/model"
+	skillrepo "trpc.group/trpc-go/trpc-agent-go/skill"
 )
 
 func TestAccumulateUsage_DedupByResponseID(t *testing.T) {
@@ -96,4 +99,42 @@ func TestSkillExecToolPrefersSkillRun(t *testing.T) {
 		toolWorkspaceExec,
 		skillExecTool(calls[:1], "academy-guide"),
 	)
+}
+
+func TestRunAgentDocCasesFinishesSelectedSkills(t *testing.T) {
+	var skills []skillrepo.Summary
+	var names []string
+	for i := 1; i <= 20; i++ {
+		name := fmt.Sprintf("skill-%02d", i)
+		skills = append(skills, skillrepo.Summary{Name: name})
+		names = append(names, name)
+	}
+	missingExec := errors.New("missing skill execution")
+	badHeading := errors.New("heading mismatch")
+	for _, tc := range []struct {
+		name     string
+		failures map[string]error
+	}{
+		{name: "all pass"},
+		{name: "eleventh fails", failures: map[string]error{"skill-11": missingExec}},
+		{name: "multiple failures", failures: map[string]error{"skill-11": missingExec, "skill-19": badHeading}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var visited []string
+			err := runAgentDocCases(skills, false, func(name string) error {
+				visited = append(visited, name)
+				return tc.failures[name]
+			})
+			require.Equal(t, names, visited)
+			if len(tc.failures) == 0 {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, fmt.Sprintf("%d/20 doc cases failed", len(tc.failures)))
+			for name, failure := range tc.failures {
+				require.ErrorIs(t, err, failure)
+				require.ErrorContains(t, err, name)
+			}
+		})
+	}
 }

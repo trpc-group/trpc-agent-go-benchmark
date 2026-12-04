@@ -13,6 +13,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -193,24 +194,11 @@ func runAgentSuite(
 	if skipDocCases {
 		progressf(progress, "  Skipping per-skill doc cases")
 	} else {
-		for i, s := range selected {
-			progressf(
-				progress,
-				"📌 Skill [%d/%d]: %s",
-				i+1,
-				len(selected),
-				s.Name,
-			)
-			if err := runAgentDocCase(
-				r,
-				repo,
-				s.Name,
-				stats,
-				debug,
-				progress,
-			); err != nil {
-				return err
-			}
+		err := runAgentDocCases(selected, progress, func(name string) error {
+			return runAgentDocCase(r, repo, name, stats, debug, progress)
+		})
+		if err != nil {
+			return err
 		}
 	}
 
@@ -442,6 +430,30 @@ func benchSystemPrompt() string {
 	}, "\n")
 }
 
+func runAgentDocCases(
+	skills []skillrepo.Summary,
+	progress bool,
+	runCase func(string) error,
+) error {
+	var failures []error
+	for i, s := range skills {
+		progressf(progress, "📌 Skill [%d/%d]: %s", i+1, len(skills), s.Name)
+		start := time.Now()
+		if err := runCase(s.Name); err != nil {
+			progressf(progress, "  ❌ %s: %v", s.Name, err)
+			failures = append(failures, fmt.Errorf("%s: %w", s.Name, err))
+			continue
+		}
+		progressf(progress, "  ✅ %s passed in %s", s.Name, time.Since(start).Truncate(time.Millisecond))
+	}
+	progressf(progress, "Doc cases: %d passed, %d failed, %d total",
+		len(skills)-len(failures), len(failures), len(skills))
+	if len(failures) > 0 {
+		return fmt.Errorf("%d/%d doc cases failed: %w", len(failures), len(skills), errors.Join(failures...))
+	}
+	return nil
+}
+
 func runAgentDocCase(
 	r runner.Runner,
 	repo skillrepo.Repository,
@@ -457,17 +469,10 @@ func runAgentDocCase(
 	msg := model.NewUserMessage(docCasePrompt(skillName))
 
 	sessionID := agentSessionPrefix + skillName
-	start := time.Now()
 	cap, err := runOnce(r, defaultUserID, sessionID, msg, debug, progress)
 	if err != nil {
 		return err
 	}
-	progressf(
-		progress,
-		"  ✅ %s done in %s",
-		skillName,
-		time.Since(start).Truncate(time.Millisecond),
-	)
 	if !hasSkillToolCall(cap.ToolCalls, toolSkillLoad, skillName) {
 		return fmt.Errorf("%s: missing skill_load%s",
 			skillName, debugSuffix(cap, debug))
