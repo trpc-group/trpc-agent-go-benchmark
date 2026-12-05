@@ -67,7 +67,7 @@ const (
 	defaultAgentMaxTokens    = 4096
 	defaultToolIterations    = 16
 	defaultFallbackTaskLimit = 900
-	defaultMCPTimeoutSec     = 60
+	defaultMCPTimeoutSec     = 360
 )
 
 var (
