@@ -1,0 +1,111 @@
+import json
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+import build_report
+
+
+class ReportTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def archive(self, stem, data):
+        with zipfile.ZipFile(str(self.root / (stem + ".zip")), "w") as archive:
+            archive.writestr("summary.json", json.dumps(data))
+
+    def tools(self, current):
+        rates = (40, 75, 85, 90) if current else (40, 70, 80, 80)
+        modes = {mode: {"total": 100, "passed": rate, "score": rate / 100}
+                 for mode, rate in zip(("none", "keyword", "embedding", "dispatch"), rates)}
+        cases = [["case-%d" % index, "doc", index < (6 if current else 7)]
+                 for index in range(8)]
+        self.archive("go-benchmarks-report", {
+            "benchmarks": {
+                "toolsearch": {"modes": modes},
+                "activationbench": {"static_pass_rate": .8 if current else .75,
+                                    "dynamic_pass_rate": .85 if current else .75,
+                                    "tasks": 20, "runs": 1},
+                "anthropic_skills": {"tool_suite": "passed", "agent_execution": "completed",
+                                     "agent_suite": "failed"},
+            }, "case_outcomes": {"anthropic_skills.agent_suite": cases},
+        })
+
+    def card(self, previous=None):
+        return build_report.build_scorecard(self.root, previous, {"model": "test"}, 2.0)
+
+    def dimension(self, card, dim):
+        return next(d for d in card["dimensions"] if d["id"] == dim)
+
+    def test_each_benchmark_has_one_vote_including_regressions(self):
+        self.tools(False)
+        baseline = self.card()
+        self.tools(True)
+        # An archived baseline predating the new visualization.
+        del baseline["dimensions"]
+        result = self.card(baseline)
+        dim = self.dimension(result, "tool_use")
+        benchmarks = {b["id"]: b for b in dim["benchmarks"]}
+        self.assertAlmostEqual(benchmarks["toolsearch"]["delta"], 5)
+        self.assertAlmostEqual(benchmarks["activationbench"]["delta"], 7.5)
+        self.assertAlmostEqual(benchmarks["anthropic_skills"]["delta"], -12.5)
+        self.assertAlmostEqual(dim["delta"], 0)
+        changes = result["case_comparison"]["groups"]["anthropic_skills.agent_suite"]
+        self.assertIn(("case-6", "doc"), changes["new_fail"])
+        # Charts also need to work in a build viewer with scripting disabled.
+        rendered = build_report.render_html(result)
+        self.assertEqual(rendered.count('class="plotrow"'), 14)
+        self.assertIn('class="negative" style=', rendered)
+        self.assertIn("case-6", rendered)
+
+    def test_first_build_and_missing_archive(self):
+        self.tools(True)
+        current = self.card()
+        self.assertEqual(len(current["dimensions"]), 7)
+        self.assertTrue(all(d["delta"] is None for d in current["dimensions"]))
+        first = build_report.render_html(current)
+        self.assertIn("ToolSearch", first)
+        self.assertIn("QMSum", first)
+        self.assertIn('class="raw" style=', first)
+        (self.root / "go-benchmarks-report.zip").unlink()
+        missing = self.card(current)
+        self.assertIsNone(self.dimension(missing, "tool_use")["delta"])
+        self.assertIn("缺失", build_report.render_html(missing))
+
+    def test_different_case_ids_with_same_count_do_not_compare(self):
+        self.tools(False)
+        previous = self.card()
+        previous["case_outcomes"]["anthropic_skills.agent_suite"][0][0] = "retired-case"
+        current = self.card(previous)
+        dim = self.dimension(current, "tool_use")
+        agent = next(b for b in dim["benchmarks"] if b["id"] == "anthropic_skills")
+        self.assertIsNone(agent["delta"])
+        self.assertIsNone(dim["delta"])
+        self.assertEqual(dim["comparable"], 2)
+
+    def test_partial_rag_raw_values_remain_visible(self):
+        def knowledge(stem, n, score):
+            self.archive(stem, {
+                "samples": n, "expected_samples": 100, "coverage_ok": n == 100,
+                "metrics": {"faithfulness": score, "answer_correctness": score, "context_recall": score},
+            })
+        for stem in ("knowledge-final", "knowledge-zh-final"):
+            knowledge(stem, 100, .70)
+        baseline = self.card()
+        knowledge("knowledge-final", 100, .72)
+        knowledge("knowledge-zh-final", 75, .90)
+        current = self.card(baseline)
+        rag = self.dimension(current, "rag")
+        self.assertIsNone(rag["delta"])
+        scores = {b["id"]: b["delta"] for b in rag["benchmarks"]}
+        self.assertAlmostEqual(scores["knowledge-en"], 2.0)
+        self.assertIsNone(scores["knowledge-zh"])
+        metric = next(m for m in current["metrics"] if m["id"] == "knowledge-zh.faithfulness")
+        self.assertEqual((metric["prev"], metric["value"], metric["delta"]), (.70, .90, None))
+
+
+if __name__ == "__main__":
+    unittest.main()
