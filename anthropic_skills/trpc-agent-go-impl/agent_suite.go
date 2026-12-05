@@ -191,46 +191,37 @@ func runAgentSuite(
 	progressf(progress, "🤖 Agent Suite")
 	progressf(progress, "  Model: %s", modelName)
 	progressf(progress, "  Skills: %d", len(selected))
-	if skipDocCases {
-		progressf(progress, "  Skipping per-skill doc cases")
-	} else {
-		err := runAgentDocCases(selected, progress, func(name string) error {
-			return runAgentDocCase(r, repo, name, stats, debug, progress)
-		})
-		if err != nil {
-			return err
-		}
-	}
-
-	if !withExec {
-		progressf(progress, "✅ Agent Suite PASS")
-		return nil
-	}
+	var cases []agentCase
 	if !skipDocCases {
-		progressf(progress, "  🧪 Extra Case: internal-comms")
-		if err := runInternalCommsSelectDocsCase(
-			r,
-			repo,
-			debug,
-			progress,
-		); err != nil {
-			return err
+		for _, s := range selected {
+			name := s.Name
+			cases = append(cases, agentCase{"doc", name, func() error {
+				return runAgentDocCase(r, repo, name, stats, debug, progress)
+			}})
 		}
 	}
-	if onlySkill == "" {
-		progressf(progress, "  🧪 Composed Scenarios")
-		if err := runComposedScenarios(
-			r,
-			repo,
-			workRoot,
-			debug,
-			progress,
-		); err != nil {
-			return err
-		}
+	if withExec && !skipDocCases {
+		cases = append(cases, agentCase{"extra", skillInternalComms, func() error {
+			return runInternalCommsSelectDocsCase(r, repo, debug, progress)
+		}})
 	}
-	progressf(progress, "✅ Agent Suite PASS")
-	return nil
+	if withExec && onlySkill == "" {
+		cases = append(cases,
+			agentCase{"composed", scenarioBrandLanding, func() error {
+				return runScenarioBrandLanding(r, repo, workRoot, debug, progress)
+			}},
+			agentCase{"composed", scenarioLaunchKit, func() error {
+				return runScenarioLaunchKit(r, repo, workRoot, debug, progress)
+			}},
+			agentCase{"composed", scenarioDocxToPPTX, func() error {
+				return runScenarioDocxToPPTX(r, workRoot, debug, progress)
+			}},
+			agentCase{"composed", scenarioTemplateToValidate, func() error {
+				return runScenarioTemplateToValidate(r, workRoot, debug, progress)
+			}},
+		)
+	}
+	return runAgentCases(cases, workRoot, progress)
 }
 
 const (
@@ -430,28 +421,53 @@ func benchSystemPrompt() string {
 	}, "\n")
 }
 
-func runAgentDocCases(
-	skills []skillrepo.Summary,
-	progress bool,
-	runCase func(string) error,
-) error {
+type agentCase struct {
+	group, name string
+	run         func() error
+}
+
+type agentCaseResult struct {
+	Group  string `json:"group"`
+	Name   string `json:"name"`
+	Passed bool   `json:"passed"`
+}
+
+func runAgentCases(cases []agentCase, workRoot string, progress bool) error {
+	results := make([]agentCaseResult, 0, len(cases))
 	var failures []error
-	for i, s := range skills {
-		progressf(progress, "📌 Skill [%d/%d]: %s", i+1, len(skills), s.Name)
-		start := time.Now()
-		if err := runCase(s.Name); err != nil {
-			progressf(progress, "  ❌ %s: %v", s.Name, err)
-			failures = append(failures, fmt.Errorf("%s: %w", s.Name, err))
-			continue
+	for i, c := range cases {
+		progressf(progress, "Agent case [%d/%d]: %s/%s", i+1, len(cases), c.group, c.name)
+		err := c.run()
+		results = append(results, agentCaseResult{c.group, c.name, err == nil})
+		if err != nil {
+			progressf(progress, "  FAIL %s/%s: %v", c.group, c.name, err)
+			failures = append(failures, fmt.Errorf("%s/%s: %w", c.group, c.name, err))
 		}
-		progressf(progress, "  ✅ %s passed in %s", s.Name, time.Since(start).Truncate(time.Millisecond))
 	}
-	progressf(progress, "Doc cases: %d passed, %d failed, %d total",
-		len(skills)-len(failures), len(failures), len(skills))
-	if len(failures) > 0 {
-		return fmt.Errorf("%d/%d doc cases failed: %w", len(failures), len(skills), errors.Join(failures...))
+
+	progressf(progress, "Agent suite: %d passed, %d failed, %d total", len(results)-len(failures), len(failures), len(results))
+	for _, result := range results {
+		status := "FAIL"
+		if result.Passed {
+			status = "PASS"
+		}
+		progressf(progress, "  %s %s/%s", status, result.Group, result.Name)
 	}
-	return nil
+	if err := writeAgentCaseResults(workRoot, results); err != nil {
+		failures = append(failures, fmt.Errorf("write agent case results: %w", err))
+	}
+	return errors.Join(failures...)
+}
+
+func writeAgentCaseResults(workRoot string, results []agentCaseResult) error {
+	if err := os.MkdirAll(workRoot, 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(results, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(workRoot, "agent-cases.json"), data, 0o644)
 }
 
 func runAgentDocCase(
@@ -1186,50 +1202,6 @@ func hasSelectDocsCall(
 type runToolCall struct {
 	ID      string
 	Command string
-}
-
-func runComposedScenarios(
-	r runner.Runner,
-	repo skillrepo.Repository,
-	workRoot string,
-	debug bool,
-	progress bool,
-) error {
-	if err := runScenarioBrandLanding(
-		r,
-		repo,
-		workRoot,
-		debug,
-		progress,
-	); err != nil {
-		return err
-	}
-	if err := runScenarioLaunchKit(
-		r,
-		repo,
-		workRoot,
-		debug,
-		progress,
-	); err != nil {
-		return err
-	}
-	if err := runScenarioDocxToPPTX(
-		r,
-		workRoot,
-		debug,
-		progress,
-	); err != nil {
-		return err
-	}
-	if err := runScenarioTemplateToValidate(
-		r,
-		workRoot,
-		debug,
-		progress,
-	); err != nil {
-		return err
-	}
-	return nil
 }
 
 func runScenarioBrandLanding(

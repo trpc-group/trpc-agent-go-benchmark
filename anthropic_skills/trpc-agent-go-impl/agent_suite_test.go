@@ -14,12 +14,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"trpc.group/trpc-go/trpc-agent-go/model"
-	skillrepo "trpc.group/trpc-go/trpc-agent-go/skill"
 )
 
 func TestAccumulateUsage_DedupByResponseID(t *testing.T) {
@@ -101,40 +102,55 @@ func TestSkillExecToolPrefersSkillRun(t *testing.T) {
 	)
 }
 
-func TestRunAgentDocCasesFinishesSelectedSkills(t *testing.T) {
-	var skills []skillrepo.Summary
-	var names []string
-	for i := 1; i <= 20; i++ {
-		name := fmt.Sprintf("skill-%02d", i)
-		skills = append(skills, skillrepo.Summary{Name: name})
-		names = append(names, name)
-	}
-	missingExec := errors.New("missing skill execution")
-	badHeading := errors.New("heading mismatch")
+func TestAgentCasesFinishBeforeReturningFailure(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		failures map[string]error
+		name   string
+		failAt map[int]bool
 	}{
-		{name: "all pass"},
-		{name: "eleventh fails", failures: map[string]error{"skill-11": missingExec}},
-		{name: "multiple failures", failures: map[string]error{"skill-11": missingExec, "skill-19": badHeading}},
+		{"all pass", nil},
+		{"doc extra and composed failures", map[int]bool{10: true, 20: true, 21: true, 23: true}},
+		{"last case fails", map[int]bool{24: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var visited []string
-			err := runAgentDocCases(skills, false, func(name string) error {
-				visited = append(visited, name)
-				return tc.failures[name]
-			})
-			require.Equal(t, names, visited)
-			if len(tc.failures) == 0 {
-				require.NoError(t, err)
-				return
+			root := t.TempDir()
+			var expected []agentCaseResult
+			for i := 1; i <= 20; i++ {
+				expected = append(expected, agentCaseResult{"doc", fmt.Sprintf("skill-%02d", i), true})
 			}
-			require.ErrorContains(t, err, fmt.Sprintf("%d/20 doc cases failed", len(tc.failures)))
-			for name, failure := range tc.failures {
-				require.ErrorIs(t, err, failure)
-				require.ErrorContains(t, err, name)
+			expected = append(expected, agentCaseResult{"extra", skillInternalComms, true})
+			for _, name := range []string{scenarioBrandLanding, scenarioLaunchKit, scenarioDocxToPPTX, scenarioTemplateToValidate} {
+				expected = append(expected, agentCaseResult{"composed", name, true})
 			}
+			var cases []agentCase
+			var visited []int
+			var causes []error
+			for i, row := range expected {
+				i := i
+				var cause error
+				if tc.failAt[i] {
+					cause = errors.New(row.Name)
+					causes = append(causes, cause)
+					expected[i].Passed = false
+				}
+				cases = append(cases, agentCase{row.Group, row.Name, func() error {
+					visited = append(visited, i)
+					return cause
+				}})
+			}
+			err := runAgentCases(cases, root, false)
+			require.Equal(t, len(causes) == 0, err == nil)
+			for _, cause := range causes {
+				require.ErrorIs(t, err, cause)
+			}
+			require.Len(t, visited, len(expected))
+			for i, v := range visited {
+				require.Equal(t, i, v)
+			}
+			raw, err := os.ReadFile(filepath.Join(root, "agent-cases.json"))
+			require.NoError(t, err)
+			var results []agentCaseResult
+			require.NoError(t, json.Unmarshal(raw, &results))
+			require.Equal(t, expected, results)
 		})
 	}
 }
