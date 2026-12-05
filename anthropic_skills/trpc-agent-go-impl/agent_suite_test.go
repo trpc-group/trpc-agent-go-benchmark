@@ -104,22 +104,25 @@ func TestSkillExecToolPrefersSkillRun(t *testing.T) {
 
 func TestAgentCasesFinishBeforeReturningFailure(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		failAt map[int]bool
+		name    string
+		failAt  map[int]bool
+		errorAt map[int]bool
 	}{
-		{"all pass", nil},
-		{"doc extra and composed failures", map[int]bool{10: true, 20: true, 21: true, 23: true}},
-		{"last case fails", map[int]bool{24: true}},
+		{"all pass", nil, nil},
+		{"doc extra and composed failures", map[int]bool{10: true, 20: true, 21: true, 23: true}, nil},
+		{"last case fails", map[int]bool{24: true}, nil},
+		{"quality and execution failures", map[int]bool{1: true}, map[int]bool{2: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
+			yes, no := true, false
 			var expected []agentCaseResult
 			for i := 1; i <= 20; i++ {
-				expected = append(expected, agentCaseResult{"doc", fmt.Sprintf("skill-%02d", i), true})
+				expected = append(expected, agentCaseResult{"doc", fmt.Sprintf("skill-%02d", i), &yes})
 			}
-			expected = append(expected, agentCaseResult{"extra", skillInternalComms, true})
+			expected = append(expected, agentCaseResult{"extra", skillInternalComms, &yes})
 			for _, name := range []string{scenarioBrandLanding, scenarioLaunchKit, scenarioDocxToPPTX, scenarioTemplateToValidate} {
-				expected = append(expected, agentCaseResult{"composed", name, true})
+				expected = append(expected, agentCaseResult{"composed", name, &yes})
 			}
 			var cases []agentCase
 			var visited []int
@@ -129,8 +132,15 @@ func TestAgentCasesFinishBeforeReturningFailure(t *testing.T) {
 				var cause error
 				if tc.failAt[i] {
 					cause = errors.New(row.Name)
+					cause = mismatchf("wrong result: %w", cause)
+					if len(tc.errorAt) == 0 {
+						causes = append(causes, cause)
+					}
+					expected[i].Passed = &no
+				} else if tc.errorAt[i] {
+					cause = errors.New("model unavailable")
 					causes = append(causes, cause)
-					expected[i].Passed = false
+					expected[i].Passed = nil
 				}
 				cases = append(cases, agentCase{row.Group, row.Name, func() error {
 					visited = append(visited, i)
@@ -139,6 +149,8 @@ func TestAgentCasesFinishBeforeReturningFailure(t *testing.T) {
 			}
 			err := runAgentCases(cases, root, false)
 			require.Equal(t, len(causes) == 0, err == nil)
+			var quality *suiteQualityFailure
+			require.Equal(t, len(tc.failAt) > 0 && len(tc.errorAt) == 0, errors.As(err, &quality))
 			for _, cause := range causes {
 				require.ErrorIs(t, err, cause)
 			}

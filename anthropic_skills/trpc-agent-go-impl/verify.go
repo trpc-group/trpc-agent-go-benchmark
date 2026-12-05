@@ -14,6 +14,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -26,6 +27,23 @@ import (
 )
 
 const maxZipReadBytes int64 = 2 * 1024 * 1024
+
+type caseMismatch struct{ error }
+
+func (e *caseMismatch) Unwrap() error { return e.error }
+
+func mismatchf(format string, args ...any) error {
+	return &caseMismatch{fmt.Errorf(format, args...)}
+}
+
+// Missing or malformed output from a completed task is an assertion failure.
+// I/O failures such as permission errors remain execution errors.
+func artifactReadError(err error) error {
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, zip.ErrFormat) || errors.Is(err, zip.ErrChecksum) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return &caseMismatch{err}
+	}
+	return err
+}
 
 type launchThemeSpec struct {
 	Theme string `json:"theme"`
@@ -73,7 +91,7 @@ func latestWorkspaceDir(workRoot string, execID string) (string, error) {
 		}
 	}
 	if bestName == "" {
-		return "", fmt.Errorf("workspace not found for %q", execID)
+		return "", mismatchf("workspace not found for %q", execID)
 	}
 	return filepath.Join(workRoot, bestName), nil
 }
@@ -110,48 +128,48 @@ func verifyLaunchKitOutputs(
 	specPath := filepath.Join(wsDir, fileLaunchThemeSpecJSON)
 	specBytes, err := os.ReadFile(specPath)
 	if err != nil {
-		return err
+		return artifactReadError(err)
 	}
 	var spec launchThemeSpec
 	if err := json.Unmarshal(specBytes, &spec); err != nil {
-		return fmt.Errorf("invalid theme spec json: %w", err)
+		return mismatchf("invalid theme spec json: %w", err)
 	}
 	if strings.TrimSpace(spec.Theme) == "" {
-		return fmt.Errorf("theme spec: empty theme")
+		return mismatchf("theme spec: empty theme")
 	}
 	if strings.TrimSpace(spec.Teal) == "" {
-		return fmt.Errorf("theme spec: empty teal")
+		return mismatchf("theme spec: empty teal")
 	}
 	gotTeal := strings.ToUpper(strings.TrimSpace(spec.Teal))
 	if gotTeal != wantTeal {
-		return fmt.Errorf("theme spec teal=%q want %q", gotTeal, wantTeal)
+		return mismatchf("theme spec teal=%q want %q", gotTeal, wantTeal)
 	}
 
 	gifPath := filepath.Join(wsDir, fileLaunchGIF)
 	gifBytes, err := os.ReadFile(gifPath)
 	if err != nil {
-		return err
+		return artifactReadError(err)
 	}
 	if !isGIF(gifBytes) {
-		return fmt.Errorf("launch gif is not a GIF")
+		return mismatchf("launch gif is not a GIF")
 	}
 
 	pptxPath := filepath.Join(wsDir, fileLaunchPPTX)
 	if _, err := os.Stat(pptxPath); err != nil {
-		return err
+		return artifactReadError(err)
 	}
 	wantHex := strings.TrimPrefix(wantTeal, "#")
 	if err := verifyPPTXHasText(
 		pptxPath,
 		launchKitSlideTitle,
 	); err != nil {
-		return err
+		return artifactReadError(err)
 	}
 	if err := verifyPPTXHasColorHex(pptxPath, wantHex); err != nil {
-		return err
+		return artifactReadError(err)
 	}
 	if err := verifyPPTXHasGIF(pptxPath); err != nil {
-		return err
+		return artifactReadError(err)
 	}
 	return nil
 }
@@ -168,39 +186,39 @@ func verifyBrandLandingOutputs(
 	tokensPath := filepath.Join(wsDir, fileBrandTokens)
 	b, err := os.ReadFile(tokensPath)
 	if err != nil {
-		return err
+		return artifactReadError(err)
 	}
 	var got brandTokens
 	if err := json.Unmarshal(b, &got); err != nil {
-		return fmt.Errorf("invalid brand tokens json: %w", err)
+		return mismatchf("invalid brand tokens json: %w", err)
 	}
 	if err := compareBrandTokens(want, got); err != nil {
-		return err
+		return artifactReadError(err)
 	}
 
 	cssPath := filepath.Join(wsDir, fileBrandStylesCSS)
 	cssBytes, err := os.ReadFile(cssPath)
 	if err != nil {
-		return err
+		return artifactReadError(err)
 	}
 	css := strings.ToUpper(string(cssBytes))
 	for _, hex := range wantHexList(want) {
 		if !strings.Contains(css, strings.ToUpper(hex)) {
-			return fmt.Errorf("styles.css missing %q", hex)
+			return mismatchf("styles.css missing %q", hex)
 		}
 	}
 
 	htmlPath := filepath.Join(wsDir, fileBrandIndexHTML)
 	htmlBytes, err := os.ReadFile(htmlPath)
 	if err != nil {
-		return err
+		return artifactReadError(err)
 	}
 	html := string(htmlBytes)
 	if !strings.Contains(html, "Bench Landing") {
-		return fmt.Errorf("index.html missing title text")
+		return mismatchf("index.html missing title text")
 	}
 	if !strings.Contains(html, "styles.css") {
-		return fmt.Errorf("index.html missing styles.css link")
+		return mismatchf("index.html missing styles.css link")
 	}
 	return nil
 }
@@ -284,31 +302,31 @@ func wantHexList(t brandTokens) []string {
 
 func compareBrandTokens(want brandTokens, got brandTokens) error {
 	if normalizeHex(got.Dark) != want.Dark {
-		return fmt.Errorf("brand token dark=%q want %q",
+		return mismatchf("brand token dark=%q want %q",
 			got.Dark, want.Dark)
 	}
 	if normalizeHex(got.Light) != want.Light {
-		return fmt.Errorf("brand token light=%q want %q",
+		return mismatchf("brand token light=%q want %q",
 			got.Light, want.Light)
 	}
 	if normalizeHex(got.MidGray) != want.MidGray {
-		return fmt.Errorf("brand token mid_gray=%q want %q",
+		return mismatchf("brand token mid_gray=%q want %q",
 			got.MidGray, want.MidGray)
 	}
 	if normalizeHex(got.LightGray) != want.LightGray {
-		return fmt.Errorf("brand token light_gray=%q want %q",
+		return mismatchf("brand token light_gray=%q want %q",
 			got.LightGray, want.LightGray)
 	}
 	if normalizeHex(got.Orange) != want.Orange {
-		return fmt.Errorf("brand token orange=%q want %q",
+		return mismatchf("brand token orange=%q want %q",
 			got.Orange, want.Orange)
 	}
 	if normalizeHex(got.Blue) != want.Blue {
-		return fmt.Errorf("brand token blue=%q want %q",
+		return mismatchf("brand token blue=%q want %q",
 			got.Blue, want.Blue)
 	}
 	if normalizeHex(got.Green) != want.Green {
-		return fmt.Errorf("brand token green=%q want %q",
+		return mismatchf("brand token green=%q want %q",
 			got.Green, want.Green)
 	}
 	return nil
@@ -329,20 +347,20 @@ func verifyDocxOOXMLOutputs(wsDir string) error {
 	docxPath := filepath.Join(wsDir, fileDocxBench)
 	xml, err := zipReadEntry(docxPath, "word/document.xml")
 	if err != nil {
-		return err
+		return artifactReadError(err)
 	}
 	if !bytes.Contains(xml, []byte(markerDocxOK)) {
-		return fmt.Errorf("docx missing marker %q", markerDocxOK)
+		return mismatchf("docx missing marker %q", markerDocxOK)
 	}
 
 	unpacked := filepath.Join(wsDir, dirUnpackedDocx)
 	docXML := filepath.Join(unpacked, "word", "document.xml")
 	b, err := os.ReadFile(docXML)
 	if err != nil {
-		return err
+		return artifactReadError(err)
 	}
 	if !bytes.Contains(b, []byte(markerDocxOK)) {
-		return fmt.Errorf("unpacked docx missing marker %q", markerDocxOK)
+		return mismatchf("unpacked docx missing marker %q", markerDocxOK)
 	}
 	return nil
 }
@@ -351,17 +369,17 @@ func verifyTemplateOutputs(wsDir string) error {
 	p := filepath.Join(wsDir, fileBenchTemplate)
 	b, err := os.ReadFile(p)
 	if err != nil {
-		return err
+		return artifactReadError(err)
 	}
 	s := string(b)
 	if !strings.HasPrefix(s, "---") {
-		return fmt.Errorf("generated SKILL.md missing frontmatter")
+		return mismatchf("generated SKILL.md missing frontmatter")
 	}
 	if !strings.Contains(s, "name: bench-template-skill") {
-		return fmt.Errorf("generated SKILL.md missing name")
+		return mismatchf("generated SKILL.md missing name")
 	}
 	if !strings.Contains(s, "description: Minimal benchmark skill") {
-		return fmt.Errorf("generated SKILL.md missing description")
+		return mismatchf("generated SKILL.md missing description")
 	}
 	return nil
 }
@@ -401,7 +419,7 @@ func verifyPPTXHasText(pptxPath string, want string) error {
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("pptx missing text %q", want)
+		return mismatchf("pptx missing text %q", want)
 	}
 	return nil
 }
@@ -418,7 +436,7 @@ func verifyPPTXHasColorHex(pptxPath string, wantHex string) error {
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("pptx missing color %q", wantHex)
+		return mismatchf("pptx missing color %q", wantHex)
 	}
 	return nil
 }
@@ -429,10 +447,10 @@ func verifyPPTXHasGIF(pptxPath string) error {
 		return err
 	}
 	if strings.TrimSpace(name) == "" {
-		return fmt.Errorf("pptx missing embedded gif")
+		return mismatchf("pptx missing embedded gif")
 	}
 	if !isGIF(b) {
-		return fmt.Errorf("pptx media %q is not a gif", name)
+		return mismatchf("pptx media %q is not a gif", name)
 	}
 	return nil
 }
@@ -449,7 +467,7 @@ func zipReadEntry(zipPath string, name string) ([]byte, error) {
 		}
 		return readZipFileLimited(f, maxZipReadBytes)
 	}
-	return nil, fmt.Errorf("zip entry not found: %s", name)
+	return nil, mismatchf("zip entry not found: %s", name)
 }
 
 func zipFindFirst(
@@ -529,7 +547,7 @@ func readZipFileLimited(f *zip.File, maxBytes int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(buf.Len()) > maxBytes {
-		return nil, fmt.Errorf("zip entry too large: %s", f.Name)
+		return nil, mismatchf("zip entry too large: %s", f.Name)
 	}
 	return buf.Bytes(), nil
 }

@@ -191,6 +191,9 @@ func runAgentSuite(
 	progressf(progress, "🤖 Agent Suite")
 	progressf(progress, "  Model: %s", modelName)
 	progressf(progress, "  Skills: %d", len(selected))
+	if len(selected) == 0 {
+		return fmt.Errorf("no skills selected for agent evaluation")
+	}
 	var cases []agentCase
 	if !skipDocCases {
 		for _, s := range selected {
@@ -429,34 +432,61 @@ type agentCase struct {
 type agentCaseResult struct {
 	Group  string `json:"group"`
 	Name   string `json:"name"`
-	Passed bool   `json:"passed"`
+	Passed *bool  `json:"passed"`
 }
 
+// Only assertion failures are eligible for report-only mode. Any error from
+// the runner, fixtures or result writer must still fail the evaluation.
+type suiteQualityFailure struct{ error }
+
+func (e *suiteQualityFailure) Unwrap() error { return e.error }
+
 func runAgentCases(cases []agentCase, workRoot string, progress bool) error {
+	if len(cases) == 0 {
+		return fmt.Errorf("no agent cases selected")
+	}
 	results := make([]agentCaseResult, 0, len(cases))
-	var failures []error
+	var mismatches, executionErrors []error
 	for i, c := range cases {
 		progressf(progress, "Agent case [%d/%d]: %s/%s", i+1, len(cases), c.group, c.name)
 		err := c.run()
-		results = append(results, agentCaseResult{c.group, c.name, err == nil})
+		passed := err == nil
+		result := agentCaseResult{c.group, c.name, &passed}
 		if err != nil {
-			progressf(progress, "  FAIL %s/%s: %v", c.group, c.name, err)
-			failures = append(failures, fmt.Errorf("%s/%s: %w", c.group, c.name, err))
+			failure := fmt.Errorf("%s/%s: %w", c.group, c.name, err)
+			var mismatch *caseMismatch
+			if errors.As(err, &mismatch) {
+				mismatches = append(mismatches, failure)
+			} else {
+				result.Passed = nil
+				executionErrors = append(executionErrors, failure)
+			}
+			progressf(progress, "  %v", failure)
 		}
+		results = append(results, result)
 	}
-
-	progressf(progress, "Agent suite: %d passed, %d failed, %d total", len(results)-len(failures), len(failures), len(results))
+	progressf(progress, "Agent suite: %d passed, %d failed, %d execution errors, %d total",
+		len(results)-len(mismatches)-len(executionErrors), len(mismatches), len(executionErrors), len(results))
 	for _, result := range results {
-		status := "FAIL"
-		if result.Passed {
-			status = "PASS"
+		status := "ERROR"
+		if result.Passed != nil {
+			status = "FAIL"
+			if *result.Passed {
+				status = "PASS"
+			}
 		}
 		progressf(progress, "  %s %s/%s", status, result.Group, result.Name)
 	}
 	if err := writeAgentCaseResults(workRoot, results); err != nil {
-		failures = append(failures, fmt.Errorf("write agent case results: %w", err))
+		executionErrors = append(executionErrors, fmt.Errorf("write agent case results: %w", err))
 	}
-	return errors.Join(failures...)
+	if len(executionErrors) > 0 {
+		return errors.Join(executionErrors...)
+	}
+	if len(mismatches) > 0 {
+		return &suiteQualityFailure{errors.Join(mismatches...)}
+	}
+	return nil
 }
 
 func writeAgentCaseResults(workRoot string, results []agentCaseResult) error {
@@ -490,32 +520,31 @@ func runAgentDocCase(
 		return err
 	}
 	if !hasSkillToolCall(cap.ToolCalls, toolSkillLoad, skillName) {
-		return fmt.Errorf("%s: missing skill_load%s",
+		return mismatchf("%s: missing skill_load%s",
 			skillName, debugSuffix(cap, debug))
 	}
 	if !hasSkillToolCall(cap.ToolCalls, toolSkillListDocs, skillName) {
-		return fmt.Errorf("%s: missing skill_list_docs%s",
+		return mismatchf("%s: missing skill_list_docs%s",
 			skillName, debugSuffix(cap, debug))
 	}
-	if !hasSkillExecCall(cap.ToolCalls, skillName) {
-		return fmt.Errorf("%s: missing skill execution%s",
-			skillName, debugSuffix(cap, debug))
+	if err := requireSuccessfulSkillRun(cap, skillName, debug); err != nil {
+		return err
 	}
 	toolName := skillExecTool(cap.ToolCalls, skillName)
 	stats.record(skillName, toolName)
 	progressf(progress, "  🧭 %s tool_choice=%s", skillName, toolName)
 	gotDocs := listDocsCount(cap.ToolResults)
 	if gotDocs != wantDocs {
-		return fmt.Errorf("%s: doc_count=%d, want %d",
+		return mismatchf("%s: doc_count=%d, want %d",
 			skillName, gotDocs, wantDocs)
 	}
 	gotHeading, ok := headingFromLastSkillRun(cap.ToolResults)
 	if !ok {
-		return fmt.Errorf("%s: missing skill_run stdout%s",
+		return mismatchf("%s: missing skill_run stdout%s",
 			skillName, debugSuffix(cap, debug))
 	}
 	if gotHeading != wantHeading {
-		return fmt.Errorf("%s: heading mismatch%s",
+		return mismatchf("%s: heading mismatch%s",
 			skillName, debugSuffix(cap, debug))
 	}
 	return nil
@@ -532,7 +561,15 @@ func expectedSkillBasics(
 	if err != nil || sk == nil {
 		return "", 0, fmt.Errorf("skill %q not found", skillName)
 	}
-	return firstHeadingFromFile(repo, skillName), len(sk.Docs), nil
+	root, err := repo.Path(skillName)
+	if err != nil {
+		return "", 0, err
+	}
+	body, err := os.ReadFile(filepath.Join(root, skillDefinitionFile))
+	if err != nil {
+		return "", 0, err
+	}
+	return firstHeading(string(body)), len(sk.Docs), nil
 }
 
 func firstHeading(body string) string {
@@ -544,21 +581,6 @@ func firstHeading(body string) string {
 		}
 	}
 	return ""
-}
-
-func firstHeadingFromFile(
-	repo skillrepo.Repository,
-	skillName string,
-) string {
-	root, err := repo.Path(skillName)
-	if err != nil || strings.TrimSpace(root) == "" {
-		return ""
-	}
-	b, err := os.ReadFile(filepath.Join(root, skillDefinitionFile))
-	if err != nil {
-		return ""
-	}
-	return firstHeading(string(b))
 }
 
 func docCasePrompt(skillName string) string {
@@ -603,30 +625,29 @@ func runInternalCommsSelectDocsCase(
 	)
 	if !hasSkillToolCall(cap.ToolCalls, toolSkillLoad,
 		skillInternalComms) {
-		return fmt.Errorf("internal-comms: missing skill_load%s",
+		return mismatchf("internal-comms: missing skill_load%s",
 			debugSuffix(cap, debug))
 	}
 	if !hasSelectDocsCall(cap.ToolCalls, skillInternalComms,
 		"examples/3p-updates.md") {
-		return fmt.Errorf("internal-comms: missing skill_select_docs%s",
+		return mismatchf("internal-comms: missing skill_select_docs%s",
 			debugSuffix(cap, debug))
 	}
-	if !hasSkillExecCall(cap.ToolCalls, skillInternalComms) {
-		return fmt.Errorf("internal-comms: missing skill execution%s",
-			debugSuffix(cap, debug))
+	if err := requireSuccessfulSkillRun(cap, skillInternalComms, debug); err != nil {
+		return err
 	}
 	gotLines, ok := formatLinesFromLastSkillRun(cap.ToolResults)
 	if !ok {
-		return fmt.Errorf("internal-comms: missing skill_run stdout%s",
+		return mismatchf("internal-comms: missing skill_run stdout%s",
 			debugSuffix(cap, debug))
 	}
 	if len(gotLines) != len(wantLines) {
-		return fmt.Errorf("internal-comms: wrong line count%s",
+		return mismatchf("internal-comms: wrong line count%s",
 			debugSuffix(cap, debug))
 	}
 	for i := range wantLines {
 		if strings.TrimSpace(gotLines[i]) != wantLines[i] {
-			return fmt.Errorf("internal-comms: line %d mismatch%s",
+			return mismatchf("internal-comms: line %d mismatch%s",
 				i, debugSuffix(cap, debug))
 		}
 	}
@@ -695,16 +716,20 @@ func requireSuccessfulSkillRun(
 		if exitCode == 0 && !timedOut {
 			return nil
 		}
-		last = fmt.Errorf("skill execution failed for %q: exit=%d timeout=%t",
+		if timedOut {
+			last = fmt.Errorf("skill execution timed out for %q", skillName)
+			continue
+		}
+		last = mismatchf("skill execution failed for %q: exit=%d timeout=%t",
 			skillName, exitCode, timedOut)
 	}
 	if !found {
-		return fmt.Errorf("missing skill execution %q%s",
+		return mismatchf("missing skill execution %q%s",
 			skillName, debugSuffix(cap, debug))
 	}
 	if last != nil {
 		if debug {
-			return fmt.Errorf("%v%s", last, debugSuffix(cap, debug))
+			return fmt.Errorf("%w%s", last, debugSuffix(cap, debug))
 		}
 		return last
 	}
@@ -979,6 +1004,7 @@ func collect(
 ) (runCapture, error) {
 	var out runCapture
 	var runErr error
+	var sawChoice bool
 	seenUsage := make(map[string]struct{})
 	for ev := range events {
 		if ev == nil || ev.Response == nil {
@@ -996,6 +1022,7 @@ func collect(
 		}
 		accumulateUsage(&out.Usage, ev.Response, seenUsage)
 		for _, ch := range ev.Choices {
+			sawChoice = true
 			out = mergeChoice(out, ch.Message)
 			out = mergeChoice(out, ch.Delta)
 		}
@@ -1011,6 +1038,9 @@ func collect(
 	}
 	if runErr != nil {
 		return out, runErr
+	}
+	if !sawChoice {
+		return out, fmt.Errorf("model stream ended without choices")
 	}
 	return out, nil
 }

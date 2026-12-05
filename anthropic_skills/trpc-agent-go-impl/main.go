@@ -11,6 +11,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -53,6 +54,7 @@ func main() {
 			defaultModel(),
 			"Model name for agent suite",
 		)
+		flagAgentReportOnly    = flag.Bool("agent-report-only", false, "Exit successfully after a completed Agent evaluation, including failed assertions")
 		flagTokenReportAllDocs = flag.Bool(
 			"token-report-all-docs",
 			true,
@@ -171,20 +173,23 @@ func main() {
 	if suite == suiteAgent || suite == suiteAll {
 		must(checkAgentEnv(*flagModel), "agent env")
 		exec := localexec.New(localexec.WithWorkDir(agentWorkRoot))
-		must(
-			runAgentSuite(
-				repo,
-				exec,
-				agentWorkRoot,
-				*flagModel,
-				*flagSkipDocCases,
-				*flagWithExec,
-				*flagOnlySkill,
-				*flagDebug,
-				progress,
-			),
-			"agent suite",
+		err := runAgentSuite(
+			repo,
+			exec,
+			agentWorkRoot,
+			*flagModel,
+			*flagSkipDocCases,
+			*flagWithExec,
+			*flagOnlySkill,
+			*flagDebug,
+			progress,
 		)
+		var failed *suiteQualityFailure
+		if *flagAgentReportOnly && errors.As(err, &failed) {
+			fmt.Println("Agent evaluation completed; some cases failed")
+			return
+		}
+		must(err, "agent suite")
 	}
 
 	fmt.Println("PASS")
