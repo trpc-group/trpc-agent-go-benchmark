@@ -814,34 +814,119 @@ def metric_change(m):
 
 
 CSS = """
-:root{--ink:#172e38;--muted:#526970;--line:#d7e1e3;--teal:#096c63;--up:#096849;--down:#ab3e35;--bg:#f1f5f4;--mono:ui-monospace,Menlo,Consolas,monospace}
-*{box-sizing:border-box} body{margin:0;color:var(--ink);background:var(--bg);font:15px/1.55 Inter,"Noto Sans CJK SC","Microsoft YaHei",sans-serif}
-a{color:var(--teal);text-underline-offset:3px}a:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid #248b83;outline-offset:3px}
-header{background:#153b40;border-bottom:4px solid #70cdac;color:#fff}.head,main{max-width:1280px;margin:auto;padding:0 32px}.head{padding-top:19px;padding-bottom:20px}
-.project{font:600 14px var(--mono)}.project:before{content:"";display:inline-block;width:8px;height:8px;border-radius:2px;background:#86dbba;margin-right:9px}
-.tag{float:right;padding:2px 9px;border:1px solid #779b98;border-radius:14px;font-size:12px}.head h1{font-size:clamp(26px,3vw,38px);line-height:1.25;margin:15px 0 10px}
-.meta{color:#c5dddd;display:flex;gap:6px 18px;flex-wrap:wrap;font-size:13px}.meta b{color:white}.tabs{display:flex;gap:20px;flex-wrap:wrap;padding:12px 0;border-bottom:1px solid var(--line);font-size:14px}.tabs a{text-decoration:none;font-weight:650}
-.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:16px}.stat,.card{border:1px solid var(--line);background:#fff;border-radius:9px}
-.stat{padding:11px 16px;overflow-wrap:anywhere}.stat small{display:block;color:var(--muted)}.stat strong{font:650 22px var(--mono);margin-right:8px}.stat a{text-decoration:none}
-.card{margin:15px 0;padding:18px 20px}.card h2{font-size:21px;margin:0 0 5px}.card h3{font-size:16px;margin:16px 0 6px}.note,small{color:var(--muted);font-size:12px}.note{margin:4px 0}.up{color:var(--up)}.down{color:var(--down)}.flat{color:var(--muted)}.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
-.group{background:#eaf3f1;color:#215f52;padding:5px 10px}.dimension{display:grid;grid-template-columns:minmax(140px,1.2fr) minmax(0,3.6fr) minmax(120px,1fr);gap:15px;padding:10px 4px;border-bottom:1px solid var(--line);align-items:center}
-.dimension h4{font-size:14px;margin:0 0 2px}.dimension .aggregate{font:650 20px var(--mono)}.dimension small{display:block}.signal a{font-size:13px}
-.plotrow{display:grid;grid-template-columns:minmax(98px,1.05fr) minmax(60px,2fr) minmax(70px,.8fr);align-items:center;gap:9px;min-height:26px;padding:2px 0;color:var(--ink);text-decoration:none;font-size:13px}
-.plotrow:hover{background:#f2f7f5}.plotrow .reading{text-align:right;font-variant-numeric:tabular-nums}.track{position:relative;display:block;height:14px;background:linear-gradient(to right,transparent calc(50% - 1px),#8da4a4 0,#8da4a4 calc(50% + 1px),transparent 0);border-bottom:1px solid #e7eeee}
-.track.positive{background:none;border-left:1px solid #8da4a4}.track i{position:absolute;height:8px;top:3px;background:#25916d;border-radius:2px}.track i.negative{background:#cd6a60}.track i.raw{background:#367a98}
-.legend{font-size:12px;color:var(--muted);margin:7px 0}.dot{display:inline-block;width:9px;height:9px;background:#25916d;border-radius:2px;margin-right:4px}.dot.red{background:#cd6a60;margin-left:12px}
-.scroll{overflow-x:auto}.scroll table{min-width:480px}table{width:100%;border-collapse:collapse;text-align:left;font-size:13px}th,td{padding:7px 10px;border-top:1px solid #e1e9e8;vertical-align:top}th{background:#f6f9f8;font-size:12px;color:var(--muted)}
-.detail-table{table-layout:fixed}.detail-table th:first-child{width:32%}.native-bar{position:relative;display:block;height:5px;background:#edf1f1;margin-top:5px}.native-bar.signed:before{content:"";position:absolute;left:50%;height:7px;top:-1px;border-left:1px solid #667f82}.native-bar i{height:5px;background:#397f98;position:absolute}.native-bar .prior{background:#98aaac}
-.st{display:inline-block;font-size:12px;padding:1px 7px;border-radius:5px;background:#e7f4ed;color:var(--up)}.st.partial,.st.warn{background:#fff2d8;color:#835400}.st.failed,.st.missing,.st.bad{background:#fcebe8;color:#98382e}
-summary{cursor:pointer;font-weight:600}details{margin:10px 0}.cols{display:grid;grid-template-columns:1fr 1fr;gap:12px}.mini{padding-left:20px;margin:4px 0}
-article{border-top:1px solid var(--line);padding:9px 0 11px;overflow-wrap:anywhere}article h3{margin:4px 0!important}article h4{margin:11px 0 5px}
-dialog{width:min(780px,95vw);max-height:86vh;padding:16px 22px;border:1px solid var(--line);border-radius:10px;color:var(--ink);box-shadow:0 12px 60px #20373d45}dialog:not([open]){display:none}dialog::backdrop{background:#173c4180}
-dialog button{float:right;position:sticky;top:0;border:1px solid var(--line);background:white;border-radius:6px;font:inherit;padding:3px 9px;cursor:pointer}dialog article{border:0}dialog article h3{padding-right:60px}footer{color:var(--muted);margin:16px 0 28px;font-size:12px}
-@media(max-width:850px){.dimension{grid-template-columns:minmax(105px,1fr) minmax(0,3fr)}.signal{grid-column:2}.signal:empty{display:none}}
-@media(max-width:600px){.head,main{padding-left:13px;padding-right:13px}.stats{gap:5px}.stat{padding:8px}.stat strong{display:block;font-size:17px}.stat .caption{font-size:11px}
-.card{padding:13px 12px}.dimension{display:block}.dimension .aggregate{margin-right:6px}.dimension small{display:inline}.signal{margin-top:3px}.plotrow{grid-template-columns:minmax(80px,1.1fr) minmax(55px,1.1fr) minmax(65px,.8fr);gap:5px}
-.cols{grid-template-columns:1fr}.tabs{gap:8px 13px}dialog{padding:12px}.meta{gap:5px 12px}}
-@media print{body{background:white}.tabs,dialog{display:none}.card,.stat{box-shadow:none}a{color:inherit}.track{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+*{box-sizing:border-box}
+html{scroll-padding-top:16px}
+body{margin:0;background:#f4f6f9;color:#1f2329;font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif}
+.wrap{max-width:1180px;margin:0 auto;padding:24px}
+h1{font-size:22px;margin:0 0 4px}
+h2{font-size:17px;margin:0 0 12px}
+h3{font-size:14px;margin:4px 0 6px;color:#4e5969}
+h4{margin:15px 0 6px}
+a{color:#2455a4}
+a[data-bench]{text-decoration:none}
+a[data-bench]:hover{text-decoration:underline}
+a:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid #3b6cf6;outline-offset:3px}
+.meta{color:#6b7280;font-size:12.5px;display:flex;align-items:baseline;flex-wrap:wrap;row-gap:3px}
+.meta b{color:#1f2329;font-weight:600}
+.meta span:not(:last-child)::after{content:"·";margin:0 8px;color:#a0a7b2}
+.note{color:#687484;font-size:12px}
+.sample-note{margin:2px 0 5px;color:#667085}
+.card{background:#fff;border-radius:10px;padding:18px 20px;margin:16px 0;box-shadow:0 1px 2px rgba(16,24,40,.06)}
+.legend{font-size:12px;color:#6b7280;margin-bottom:6px}
+.overview-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.overview-head h2{margin-bottom:4px}
+.overview-head span{font-size:12px;color:#586576}
+.caps{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(126px,1fr);gap:8px;overflow-x:auto;padding:2px 1px 6px;margin:8px 0 14px}
+.cap{display:flex;flex-direction:column;justify-content:space-between;gap:8px;min-width:0;border:1px solid #e5e8ef;border-radius:8px;padding:10px;color:#19395c;text-decoration:none}
+.cap:hover,.cap:focus-visible{border-color:#3b6cf6;background:#f6f9ff}
+.cap strong{font-size:13px;line-height:1.45}
+.cap small{color:#647184;font-size:12px}
+.cap-value{display:block;font-weight:700;font-size:20px;line-height:1.3;font-variant-numeric:tabular-nums}
+.section,summary{font-weight:650;font-size:16px;color:#19395c}
+.section{margin:18px 0 8px;border-left:3px solid #3b6cf6;padding-left:10px}
+.scroll{overflow-x:auto}
+.scroll table{min-width:690px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:7px 8px;border-bottom:1px solid #eef0f4;text-align:left;vertical-align:top}
+th{color:#6b7280;font-weight:500;background:#fafbfc}
+td,.num{font-variant-numeric:tabular-nums}
+td.num{text-align:right}
+.bench-table{table-layout:fixed}
+.scroll .bench-table{min-width:680px}
+.bench-table th:nth-child(1){width:20%}
+.bench-table th:nth-child(2),.bench-table th:nth-child(3){width:17%}
+.bench-table th:nth-child(4){width:32%}
+.bench-table th:nth-child(5){width:14%}
+.bench-table td[rowspan]{font-weight:600;color:#334155}
+.bench-table td,.bench-table th{vertical-align:middle}
+.bench-table td{overflow-wrap:anywhere}
+small{color:#586576}
+.st{padding:1px 7px;border-radius:4px;font-size:12px}
+.st.ok{background:#e7f6ee;color:#0e7a47}
+.st.partial{background:#fff4e0;color:#b25e00}
+.st.failed,.st.missing{background:#fdecea;color:#b3261e}
+.d{font-weight:600;white-space:nowrap}
+.up{color:#14834e}.down{color:#bb382d}.flat{color:#697482}
+.d.up{color:#14965a}.d.down{color:#d23f31}.d.flat{color:#8a919f}.d.new{color:#3b6cf6}
+details{border-top:1px solid #e4eaf1;padding:14px 0}
+summary{cursor:pointer}
+.calculation{padding:9px 0 0;margin-top:12px}
+.calculation summary{font-size:13px}
+.calculation p{margin:5px 0}
+.card article{padding:6px 0;overflow-wrap:anywhere}
+.card article h3,dialog article h3{font-size:15px;color:#1f2329}
+article details{padding:6px 0}
+.detail-block>summary{font-size:15px}
+.detail-block .scroll .detail-table{min-width:560px;table-layout:fixed}
+.detail-table th:first-child{width:35%}
+.detail-table small{color:#647184}
+.native-bar{display:block;height:5px;background:#f1f3f7;position:relative;margin-top:4px}
+.native-bar i{position:absolute;display:block;height:5px;background:#3b6cf6;border-radius:1px}
+.native-bar .prior{background:#aab8cd}
+.native-bar.signed:before{content:"";border-left:1px solid #8191aa;height:7px;position:absolute;left:50%;top:-1px}
+.mini{margin:0;padding-left:18px}
+.mini li{margin:2px 0;font-variant-numeric:tabular-nums}
+dialog{width:min(800px,94vw);max-height:86vh;padding:18px 22px;border:1px solid #dbe2ee;border-radius:10px;color:#1f2329;box-shadow:0 12px 54px #0f172a38}
+dialog:not([open]){display:none}
+dialog::backdrop{background:#202b414d}
+dialog button{float:right;position:sticky;top:0;background:white;border:1px solid #d9dfeb;border-radius:6px;padding:4px 10px;font:inherit;cursor:pointer;color:#445166}
+dialog h3{margin:2px 56px 8px 0}
+dialog .scroll table{min-width:520px}
+dialog article{overflow-wrap:anywhere}
+footer{color:#8a919f;font-size:12px;margin:24px 0}
+@media(max-width:650px){
+  .wrap{padding:12px}
+  .card{padding:14px 12px;margin:12px 0}
+  .cap{padding:8px}
+  .meta{line-height:1.8}
+  dialog{padding:13px}
+  .detail-block{padding:10px 0}
+}
+@media print{.delta-fill,.native-bar i{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+.delta-legend{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin:0 0 8px;font-size:12px;color:#586576}
+.delta-key{display:inline-block;width:10px;height:10px;background:#3b6cf6;border-radius:2px}
+.delta-scroll{overflow-x:auto;scrollbar-width:thin}
+.delta-plot{--axis:38px;--height:172px;display:grid;grid-template-columns:var(--axis) minmax(0,1fr);row-gap:3px;font-variant-numeric:tabular-nums}
+.delta-groups{grid-column:2;display:grid;align-items:end;gap:0}
+.delta-group{display:block;padding:0 0 3px;border-bottom:2px solid #dfe7fa;margin:0 3px;text-align:center;font-size:12px;font-weight:600;color:#53637d}
+.delta-y{position:relative;height:var(--height);font-size:11px;color:#758194;text-align:right}
+.delta-y span{position:absolute;right:7px;transform:translateY(-50%)}
+.delta-bars{position:relative;display:grid}
+.delta-rule{height:1px;pointer-events:none;position:absolute;left:0;right:0;background:#edf0f5}
+.delta-rule.delta-zero{height:1px;background:#9eacbe}
+.delta-column{position:relative;display:block;min-width:0;text-align:center;text-decoration:none!important;color:#374151!important;border-radius:3px;outline-offset:-2px}
+.delta-column:hover,.delta-column:focus-visible{background:#3b6cf608;outline:1px solid #aec5ff}
+.delta-stage{display:block;height:var(--height);position:relative}
+.delta-fill{position:absolute;left:28%;width:44%;background:#3b6cf6;border-radius:3px 3px 0 0}
+.delta-fill.delta-negative{border-radius:0 0 3px 3px}
+.delta-reading{position:absolute;left:0;width:100%;white-space:nowrap;text-align:center;font-size:12px;line-height:16px;font-weight:650}
+.delta-reading.delta-up{transform:translateY(-100%);color:#0e7a47}
+.delta-reading.delta-down{color:#b3261e}
+.delta-reading.delta-flat{transform:translateY(-100%);color:#586576}
+.delta-na{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:#f7f8fa;border:1px dashed #c8d0dd;border-radius:4px;color:#596779;padding:1px 4px;font-size:10.5px;line-height:1.4;max-width:95%;width:max-content}
+.delta-label{display:block;font-size:11.5px;font-weight:550;line-height:1.35;margin:0 2px;padding:1px 0 4px;color:#354255;overflow-wrap:anywhere}
+.delta-reading.delta-raw{color:#374151}
+.delta-reading.delta-raw-above{transform:translateY(-100%)}
 """
 
 # All chart marks, measurements and case details are rendered into the HTML.
@@ -900,111 +985,90 @@ def status_badge(bench):
     return '<span class="st %s">%s</span>' % (esc(bench["status"]), esc(STATUS_TEXT[bench["status"]]))
 
 
-def plot_row(bid, label, reading, value, limit, centered, raw=False):
-    """Bars share a zero and scale for deltas, and use the metric range for raw values."""
-    fill = ""
-    if value is not None and value != 0:
-        width = min(1.0, abs(value) / limit) * (50 if centered else 100)
-        left = ((50 - width if value < 0 else 50) if centered else 0)
-        color = "raw" if raw else ("negative" if value < 0 else "")
-        fill = '<i class="%s" style="left:%.4f%%;width:%.4f%%"></i>' % (color, left, width)
-    return ('<a class="plotrow" href="#bench-%s" data-bench><span>%s</span>'
-            '<span aria-hidden="true" class="track %s">%s</span><b class="reading %s">%s</b></a>' %
-            (esc(bid), esc(label), "" if centered else "positive", fill,
-             "flat" if raw else direction(value), esc(reading)))
-
-
-def dimension_signal(dimension, metrics, benches, groups):
-    """Surface evidence hidden by the average, in priority order."""
-    rows = dimension["benchmarks"]
-    for row in rows:
-        if row["reason"] and row["reason"] != "无基线":
-            return bench_link(row["id"], row["label"] + " · " + row["reason"])
-    for row in rows:
-        relevant = [g for key, g in groups.items() if key.split(".")[0] == row["id"]]
-        count = sum(len(g.get("new_fail", [])) for g in relevant)
-        if count:
-            return bench_link(row["id"], "%s · 新增失败 %d 条" % (row["label"], count))
-    for row in rows:
-        b = benches[row["id"]]
-        if b.get("issues") or b["status"] != "ok":
-            return bench_link(b["id"], "%s · %s" % (b["label"], (b.get("issues") or [STATUS_TEXT[b["status"]]])[0]))
-    changes = [(row["id"], m) for row in rows for m in metrics.values()
-               if m["bench"] == row["id"] and m["kind"] == "score" and m.get("delta") is not None]
-    if changes:
-        bid, m = min(changes, key=lambda item: item[1]["delta"] / item[1]["scale"])
-        if m["delta"] < 0:
-            return bench_link(bid, "%s %s" % (m["label"], metric_change(m)))
-    return ""
-
-
-def overview_chart(card):
-    dimensions = card["dimensions"]
-    metrics, benches = metric_lookup(card), bench_lookup(card)
-    comparison = card.get("previous_run") is not None
-    bs = [b for d in dimensions for b in d["benchmarks"]]
-    comparable = [b for b in bs if b["delta"] is not None]
-    # A single shared domain keeps bar lengths comparable between sections.
-    limit = max([1] + [int(math.ceil(abs(b["delta"]))) for b in comparable])
-    p = ['<div class="stats">']
-    if comparison:
-        p.append('<div class="stat"><small>可比 benchmark</small><strong>%d / %d</strong></div>' %
-                 (len(comparable), len(bs)))
-        worst = min(comparable, key=lambda b: b["delta"]) if comparable else None
-        p.append('<div class="stat"><small>最大退化</small>')
-        if worst and worst["delta"] < 0:
-            p.append('<strong class="down">%s</strong>%s' %
-                     (signed_points(worst["delta"]), bench_link(worst["id"], worst["label"])))
-        else:
-            p.append("无可比项" if not comparable else "可比项均持平或提升")
-        p.append('</div><div class="stat"><small>未纳入比较</small><strong>%d</strong><span class="caption">项 benchmark</span></div>' %
-                 (len(bs) - len(comparable)))
-    else:
-        for title, value, caption in (("评测完整", sum(b["status"] == "ok" for b in benches.values()), "/ %d 项" % len(bs)),
-                                      ("能力维度", len(dimensions), "个维度"), ("历史基线", "—", "仅展示当次指标")):
-            p.append('<div class="stat"><small>%s</small><strong>%s</strong><span class="caption">%s</span></div>' %
-                     (title, value, caption))
-    p.append('</div><section class="card" id="overview"><h2>能力总览</h2>')
-    if comparison:
-        p.append('<p class="note">每根柱代表一个 benchmark 相对基线的变化。点击柱子可查看原始指标、覆盖量和用例明细。</p>'
-                 '<div class="legend"><span class="dot red"></span>左侧退化　<span class="dot"></span>右侧提升　'
-                 '共用刻度 −%d 至 +%d 标准化点，中心线为 0。</div>' % (limit, limit))
-    else:
-        p.append('<p class="note">本次没有可用基线。蓝柱为各 benchmark 的当次主指标，长度按本指标量程换算，柱旁标注实测值。</p>')
-    section = None
-    for d in dimensions:
-        if d["section"] != section:
-            section = d["section"]
-            p.append('<h3 class="group">%s</h3>' % esc(section))
-        p.append('<div class="dimension"><div><h4>%s</h4>' % esc(d["label"]))
-        if comparison:
-            p.append('<b class="aggregate %s">%s</b><small>%d/%d 项可比</small>' %
-                     (direction(d["delta"]), signed_points(d["delta"]), d["comparable"], len(d["benchmarks"])))
-        else:
-            p.append('<small>%d 项评测</small>' % len(d["benchmarks"]))
-        p.append('</div><div>')
-        for b in d["benchmarks"]:
-            if comparison:
-                p.append(plot_row(b["id"], b["label"], b["reason"] or signed_points(b["delta"]),
-                                  b["delta"], limit, True))
+def overview_plot(card):
+    """Plot the scorecard's deltas or, on a first run, each primary metric in its own unit."""
+    compare = card.get("previous_run") is not None
+    metrics = metric_lookup(card)
+    groups = {}
+    for dimension in card["dimensions"]:
+        rows = groups.setdefault(dimension["section"], [])
+        for bench in dimension["benchmarks"]:
+            bid, label = bench["id"], bench["label"]
+            if compare:
+                delta = bench["delta"]
+                reading = signed_points(delta) if delta is not None else bench["reason"] or "不可比"
+                rows.append((bid, label, delta, reading))
                 continue
-            current = [metrics[mid] for mid in b["metrics"] if mid in metrics and metrics[mid]["value"] is not None]
-            if not current:
-                p.append(plot_row(b["id"], b["label"], "无当次主指标", None, 1, False, raw=True))
-            for m in current:
-                label = b["label"] + " · " + m["label"]
-                number = metric_value(m)
-                if m["unit"] == "0–1":
-                    number += " / 1"
-                p.append(plot_row(b["id"], label, number, m["value"], m["scale"],
-                                  m["unit"] == "百分点" or m["value"] < 0, raw=True))
-        signal = dimension_signal(d, metrics, benches, card["case_comparison"]["groups"])
-        p.append('</div><div class="signal">%s</div></div>' % signal)
-    p.append('<details><summary>计算口径与覆盖规则</summary><p>首先将每个主指标的变化量按原量程换算为标准化点，'
-             '0–1 指标相差 0.01 相当于 1 点，通过率相差 1 个百分点也相当于 1 点。先在每个 benchmark 内等权平均主指标变化，'
-             '再在能力维度内等权平均各 benchmark 的变化。各项均可比时显示维度变化。</p>'
-             '<p>所有原始指标、覆盖量和可用的逐用例结果均可在 benchmark 明细中查看。</p></details></section>')
-    return "".join(p)
+            primary = [metrics[mid] for mid in bench["metrics"] if mid in metrics and metrics[mid]["value"] is not None]
+            if not primary:
+                rows.append((bid, label, None, "无当次主指标"))
+            for metric in primary:
+                value, unit = metric["value"], metric["unit"]
+                if unit == "0–1":
+                    reading = "%.3f / 1" % value
+                elif unit == "百分点":
+                    reading = "%+.1f 个百分点" % value
+                else:
+                    reading = fmt(value, unit)
+                rows.append((bid, label + " · " + metric["label"], 100 * value / metric["scale"], reading))
+    rows = [row for group in groups.values() for row in group]
+    if not rows:
+        return ""
+    values = [value for _, _, value, _ in rows if value is not None]
+    if compare:
+        peak = max((abs(value) for value in values), default=1)
+        step = next((n for n in (.1, .2, .5, 1, 2, 5, 10, 20, 50, 100) if n * 3 >= peak),
+                    math.ceil(peak / 3))
+        ticks = [i * step for i in range(-3, 4)]
+        legend = "相对基线的变化（标准化点）。点击柱子查看该 benchmark 的指标和用例。"
+    else:
+        step = max(25, math.ceil(max((abs(value) for value in values), default=0) / 4))
+        ticks = [i * step for i in range(-4 if any(v < 0 for v in values) else 0, 5)]
+        legend = "首次记录，本次主指标标注实测值。纵轴为各指标量程的百分比。"
+
+    def ordinate(value):
+        # Keep a margin above and below the data for the native-value labels.
+        return 90 - 80 * (value - ticks[0]) / (ticks[-1] - ticks[0])
+
+    grid = "grid-template-columns:repeat(%d,minmax(0,1fr))" % len(rows)
+    width = 38 + (65 if compare else 94) * len(rows)
+    parts = ['<div class="delta-legend"><span aria-hidden="true" class="delta-key"></span>%s</div>' % legend,
+             '<div class="delta-scroll"><div class="delta-plot" style="min-width:%dpx">' % width,
+             '<div class="delta-groups" style="%s">' % grid]
+    for name, group in groups.items():
+        if group:
+            parts.append('<span class="delta-group" style="grid-column:span %d">%s</span>' % (len(group), esc(name)))
+    parts.append('</div><div class="delta-y" aria-hidden="true">')
+    guides = []
+    for value in ticks:
+        top = ordinate(value)
+        label = ("%+g" if value > 0 else "%g") % value if compare else "%g%%" % value
+        parts.append('<span style="top:%.3f%%">%s</span>' % (top, label))
+        guides.append('<i aria-hidden="true" class="delta-rule%s" style="top:calc(var(--height) * %.6f)"></i>' %
+                      (" delta-zero" if value == 0 else "", top / 100))
+    parts.extend(['</div><div class="delta-bars" style="%s">' % grid, "".join(guides)])
+    zero = ordinate(0)
+    # Provide sensible break points for benchmark names at narrow column widths.
+    breaks = {"ActivationBench": "Activation<wbr>Bench", "Anthropic Skills": "Anthropic<wbr> Skills",
+              "LongMemEval": "LongMem<wbr>Eval", "MT-Bench-101 摘要": "MT-Bench-101<wbr> 摘要"}
+    for bid, label, value, reading in rows:
+        tooltip = "%s · %s" % (label, reading)
+        if compare and value is not None:
+            tooltip += " 标准化点"
+        parts.append('<a class="delta-column" href="#bench-%s" data-bench title="%s" aria-label="%s">'
+                     '<span class="delta-stage">' % (esc(bid), esc(tooltip), esc(tooltip)))
+        if value is None:
+            parts.append('<span class="delta-na">%s</span>' % esc(reading))
+        else:
+            y = ordinate(value)
+            if value != 0:
+                parts.append('<span class="delta-fill%s" style="top:%.3f%%;height:%.3f%%"></span>' %
+                             (" delta-negative" if value < 0 else "", min(zero, y), abs(y - zero)))
+            color = direction(value) if compare else "raw" + (" delta-raw-above" if value >= 0 else "")
+            parts.append('<b class="delta-reading delta-%s" style="top:%.3f%%">%s</b>' % (color, y, esc(reading)))
+        parts.append('</span><span class="delta-label">%s</span></a>' % breaks.get(label, esc(label)))
+    parts.append('</div></div></div>')
+    return "".join(parts)
 
 
 def case_details(key, group):
@@ -1095,63 +1159,100 @@ def benchmark_detail(card, row, bench, metrics):
     if groups:
         p.append('<h4>用例变化</h4>')
         p.extend(case_details(key, group) for key, group in groups)
-    elif card.get("previous_run") is not None:
-        p.append('<p class="note">此评测缺少可配对的逐用例通过判定。</p>')
     return "".join(p) + '</article>'
+
+
+def overview_section(card, benches, metrics):
+    dimensions = card["dimensions"]
+    has_baseline = card.get("previous_run") is not None
+    total = sum(len(d["benchmarks"]) for d in dimensions)
+    if has_baseline:
+        count = sum(d["comparable"] for d in dimensions)
+        coverage = "%d/%d 项 benchmark 可比" % (count, total)
+    else:
+        coverage = "首次记录 · %d 项 benchmark" % total
+    p = ['<section class="card" id="overview"><div class="overview-head"><h2>能力总览</h2>'
+         '<span>%d 个维度 · %s</span></div>' % (len(dimensions), coverage),
+         overview_plot(card), '<nav class="caps" aria-label="各能力维度">']
+    for dim in dimensions:
+        rows = dim["benchmarks"]
+        if has_baseline:
+            value = '<span class="cap-value %s">%s</span>' % (direction(dim["delta"]), signed_points(dim["delta"]))
+            note = "%d/%d 项可比" % (dim["comparable"], len(rows))
+        else:
+            value = ""
+            complete = sum(benches[row["id"]]["status"] == "ok" for row in rows)
+            note = "%d/%d 项评测完整" % (complete, len(rows))
+        p.append('<a class="cap" href="#cap-%s"><strong>%s</strong><span>%s<small>%s</small></span></a>' %
+                 (esc(dim["id"]), esc(dim["label"]), value, note))
+    p.append('</nav>')
+    for section, _ in SECTIONS:
+        p.append('<h3 class="section">%s</h3><div class="scroll"><table class="bench-table"><thead><tr>'
+                 '<th>能力</th><th>Benchmark</th><th>状态与覆盖</th><th>计入维度的主指标</th><th class="num">%s</th>'
+                 '</tr></thead><tbody>' % (esc(section), "变化（点）" if has_baseline else "本次"))
+        for dim in dimensions:
+            if dim["section"] != section:
+                continue
+            for i, row in enumerate(dim["benchmarks"]):
+                bench = benches[row["id"]]
+                primary = [metrics[key] for key in row["metrics"] if key in metrics]
+                p.append('<tr>')
+                if i == 0:
+                    p.append('<td id="cap-%s" rowspan="%d">%s</td>' %
+                             (esc(dim["id"]), len(dim["benchmarks"]), esc(dim["label"])))
+                labels = '、'.join(esc(m["label"]) for m in primary) or '—'
+                if has_baseline:
+                    reading = esc(row["reason"] or signed_points(row["delta"]))
+                else:
+                    labels = '<br>'.join(esc(m["label"]) for m in primary) or '—'
+                    reading = '<br>'.join(esc(metric_value(m)) for m in primary) or '—'
+                p.append('<td>%s</td><td>%s <small>%s</small></td><td>%s</td><td class="num %s">%s</td></tr>' %
+                         (bench_link(row["id"], bench["label"]), status_badge(bench), esc(bench.get("coverage") or "—"),
+                          labels, direction(row["delta"]), reading))
+        p.append('</tbody></table></div>')
+    p.append('<details class="calculation"><summary>计算口径与覆盖规则</summary>'
+             '<p>每个 benchmark 内等权汇总主指标的标准化变化，再在维度内等权汇总各 benchmark。'
+             '0–1 指标变化 0.01，或通过率变化 1 个百分点，均计为 1 个标准化点。维度内每项都可比时才给出综合变化。</p>'
+             '</details></section>')
+    return "".join(p)
 
 
 def render_html(card):
     run = card.get("run") or {}
-    prev = card.get("previous_run")
-    metrics, benches = metric_lookup(card), bench_lookup(card)
-    conclusion = card["conclusions"]
-    def run_label(record):
-        return " · ".join(str(s) for s in (record.get("framework_version") or record.get("framework_ref"),
-                                             "#" + str(record["build_num"]) if record.get("build_num") else None) if s) or "未记录版本"
-    p = ['<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-         '<title>trpc-agent-go Benchmark 评测报告</title><style>%s</style></head><body><header><div class="head">' % CSS,
-         '<span class="project">trpc-agent-go</span>']
+    benches, metrics = bench_lookup(card), metric_lookup(card)
+    p = ['<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+         '<meta name="viewport" content="width=device-width, initial-scale=1"><title>trpc-agent-go Benchmark 评测报告</title>'
+         '<style>%s</style></head><body><main class="wrap"><header><h1>trpc-agent-go Benchmark 评测报告</h1>' % CSS]
     if run.get("sample"):
-        p.append('<span class="tag">模拟评测数据</span>')
-    p.append('<h1>%s</h1><div class="meta">' % ("框架版本评测对比" if prev is not None else "框架能力评测"))
-    if prev is not None:
-        p.append('<span>基线 <b>%s</b></span>' % esc(run_label(prev)))
-    p.append('<span>本次 <b>%s</b></span>' % esc(run_label(run)))
+        p.append('<p class="note sample-note">原型预览 · 模拟评测数据</p>')
+    p.append('<div class="meta">')
+    for label, record in (("本次", run), ("基线", card.get("previous_run"))):
+        if record is None:
+            continue
+        fields = [record.get("framework_version") or record.get("framework_ref")]
+        if record.get("build_num"):
+            fields.append("#" + str(record["build_num"]))
+        p.append('<span>%s <b>%s</b></span>' % (label, " · ".join(esc(s) for s in fields if s) or "—"))
     for label, value in (("模型", run.get("model")), ("benchmark commit", (run.get("benchmark_commit") or "")[:12]),
                          ("时间", run.get("time"))):
         if value:
-            p.append('<span>%s %s</span>' % (label, esc(value)))
-    p.append('</div></div></header><main><nav class="tabs" aria-label="报告章节"><a href="#overview">能力总览</a>'
-             '<a href="#conclusion">评测结论</a>')
-    if prev is not None:
-        p.append('<a href="#case-changes">用例变化</a>')
-    p.append('<a href="#cost">效率与成本</a><a href="#benchmarks">指标明细</a></nav>')
-    p.append(overview_chart(card))
-    p.append('<section class="card" id="conclusion"><h2>评测结论</h2><span class="st %s">%s</span><ul class="mini">' %
-             (esc(conclusion["level"]), esc(conclusion["verdict"])))
-    p.extend('<li>%s</li>' % esc(line) for line in conclusion["lines"])
-    p.append('</ul>')
-    if prev is not None:
-        p.append('<div class="cols">')
-        for title, keys in (("值得复核的下降", conclusion["regressions"]), ("值得关注的提升", conclusion["improvements"])):
-            p.append('<div><h3>%s</h3><ul class="mini">' % title)
-            for key in keys:
-                m = metrics[key]
-                label = "%s · %s" % (benches[m["bench"]]["label"], m["label"])
-                sample = " · n=%s" % m["n"] if m.get("n") is not None and m["n"] < SMALL_SAMPLE else ""
-                p.append('<li>%s　%s → %s（%s%s）</li>' %
-                         (bench_link(m["bench"], label), esc(metric_value(m, True)), esc(metric_value(m)),
-                          esc(metric_change(m)), esc(sample)))
-            p.append(('' if keys else '<li>无</li>') + '</ul></div>')
-        p.append('</div>')
-    if conclusion["problems"]:
-        p.append('<h3>需要处理</h3><ul class="mini">')
-        for bid in conclusion["problems"]:
-            b = benches[bid]
-            p.append('<li>%s · %s</li>' % (bench_link(bid, b["label"]), esc("；".join(b["issues"]) or STATUS_TEXT[b["status"]])))
-        p.append('</ul>')
-    p.append('</section>')
+            p.append('<span>%s <b>%s</b></span>' % (label, esc(value)))
+    p.append('</div></header>')
+    p.append(overview_section(card, benches, metrics))
     p.append(case_change_section(card))
+    for section, _ in SECTIONS:
+        legend = "蓝条为本次原值，灰条为基线原值。" if card.get("previous_run") is not None else "蓝条为本次原值。"
+        p.append('<section class="card"><h2>%s · 指标明细</h2><p class="legend">%s</p>' % (esc(section), legend))
+        for dim in card["dimensions"]:
+            if dim["section"] != section:
+                continue
+            p.append('<details class="detail-block" open><summary>%s</summary>' % esc(dim["label"]))
+            for row in dim["benchmarks"]:
+                bid = row["id"]
+                ms = [m for m in card["metrics"] if m["bench"] == bid]
+                p.append(benchmark_detail(card, row, benches[bid], ms))
+            p.append('</details>')
+        p.append('</section>')
     p.append('<section class="card" id="cost"><h2>效率与成本</h2>')
     efficiency = [m for m in card["metrics"] if m["kind"] == "efficiency"]
     if efficiency:
@@ -1163,14 +1264,7 @@ def render_html(card):
         p.append('</tbody></table></div>')
     else:
         p.append('<p class="note">本次制品缺少效率指标。</p>')
-    p.append('</section><section class="card" id="benchmarks"><h2>各 benchmark 指标与用例</h2>')
-    for d in card["dimensions"]:
-        p.append('<h3 class="group">%s · %s</h3>' % (esc(d["section"]), esc(d["label"])))
-        for row in d["benchmarks"]:
-            bid = row["id"]
-            ms = [m for m in card["metrics"] if m["bench"] == bid]
-            p.append(benchmark_detail(card, row, benches[bid], ms))
-    p.append('</section><footer>原始数据见本次构建归档的 scorecard.json。</footer></main>')
+    p.append('</section><footer>指标保留各评测的原始量纲，原始数据见 scorecard.json。</footer></main>')
     return "".join(p) + DETAIL_DIALOG + "</body></html>"
 
 

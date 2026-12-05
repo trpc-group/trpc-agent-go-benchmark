@@ -1,4 +1,5 @@
 import json
+import re
 import tempfile
 import unittest
 import zipfile
@@ -57,8 +58,17 @@ class ReportTests(unittest.TestCase):
         self.assertIn(("case-6", "doc"), changes["new_fail"])
         # Charts also need to work in a build viewer with scripting disabled.
         rendered = build_report.render_html(result)
-        self.assertEqual(rendered.count('class="plotrow"'), 14)
-        self.assertIn('class="negative" style=', rendered)
+        self.assertEqual(re.search(r"<h2[^>]*>(.*?)</h2>", rendered).group(1), "能力总览")
+        self.assertNotIn('<h2>评测结论</h2>', rendered)
+        self.assertNotIn('id="conclusion"', rendered)
+        self.assertNotIn("此评测缺少可配对的逐用例通过判定", rendered)
+        chart_links = re.findall(r'<a\b(?=[^>]*class="delta-column")[^>]*href="#(bench-[^"]+)"',
+                                 rendered)
+        self.assertCountEqual(chart_links, ["bench-" + b["id"] for b in result["benchmarks"]])
+        for target in chart_links:
+            self.assertIn('id="%s"' % target, rendered)
+        self.assertIn("delta-negative", rendered.split("</style>")[-1])
+        self.assertIn('新增失败', rendered)
         self.assertIn("case-6", rendered)
 
     def test_first_build_and_missing_archive(self):
@@ -69,7 +79,8 @@ class ReportTests(unittest.TestCase):
         first = build_report.render_html(current)
         self.assertIn("ToolSearch", first)
         self.assertIn("QMSum", first)
-        self.assertIn('class="raw" style=', first)
+        self.assertIn("本次主指标", first)
+        self.assertRegex(first, r'class="delta-reading[^"]*"[^>]*>[^<]*75\.0%')
         (self.root / "go-benchmarks-report.zip").unlink()
         missing = self.card(current)
         self.assertIsNone(self.dimension(missing, "tool_use")["delta"])
@@ -105,6 +116,9 @@ class ReportTests(unittest.TestCase):
         self.assertIsNone(scores["knowledge-zh"])
         metric = next(m for m in current["metrics"] if m["id"] == "knowledge-zh.faithfulness")
         self.assertEqual((metric["prev"], metric["value"], metric["delta"]), (.70, .90, None))
+        rendered = build_report.render_html(current)
+        self.assertRegex(rendered, r'<a\b(?=[^>]*class="delta-column")[^>]*href="#bench-knowledge-zh"'
+                                   r'[^>]*>(?:(?!</a>).)*?class="delta-na"[^>]*>覆盖不同</span>')
 
 
 if __name__ == "__main__":
