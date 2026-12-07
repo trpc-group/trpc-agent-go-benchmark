@@ -108,9 +108,17 @@ class Collector(object):
                 return None
         return data
 
-    def bench(self, bid, label, capability, status, n=None, coverage=None, issues=None, note=None):
+    def bench(self, bid, label, capability, status, n=None, coverage=None, issues=None, note=None, counts=None):
         if not self.active:
             return
+        counts = counts or []
+        if any(c["graded_count"] is not None and c["run_count"] is not None and c["graded_count"] < c["run_count"]
+               for c in counts):
+            scoring_status = "partial"
+        elif counts and all(c["graded_count"] is not None and c["graded_count"] == c["run_count"] for c in counts):
+            scoring_status = "complete"
+        else:
+            scoring_status = "unknown"
         self.benchmarks.append({
             "id": bid,
             "label": label,
@@ -118,6 +126,8 @@ class Collector(object):
             "status": status,
             "n": n,
             "coverage": coverage,
+            "counts": counts,
+            "scoring_status": scoring_status,
             "available_shards": self.available_shards,
             "issues": (issues or []) + self.shard_issues,
             "note": note,
@@ -161,6 +171,22 @@ class Collector(object):
         })
 
 
+def sample_counts(ran, graded, unit, expected=None, group=""):
+    return {"run_count": ran, "graded_count": graded, "expected_count": expected, "unit": unit, "group": group}
+
+
+def outcome_counts(collector, keys, unit, ran=None, expected=None, group=""):
+    # False is a valid verdict. Missing or ambiguous verdicts cannot establish a score.
+    groups = [index_case_rows(collector.case_outcomes[k]) for k in keys if k in collector.case_outcomes]
+    observed = sum(len(g) for g in groups)
+    if ran is None and groups:
+        ran = observed
+    graded = None
+    if len(groups) == len(keys) and observed == ran:
+        graded = sum(type(v) is bool for g in groups for v in g.values())
+    return sample_counts(ran, graded, unit, expected, group)
+
+
 def coverage_status(ok):
     return "ok" if ok else "partial"
 
@@ -187,7 +213,8 @@ def collect_go(c):
             issues.append("只拿到 %d/4 个模式" % len(modes))
         status = coverage_status(all((modes.get(k) or {}).get("total") for k in ("none", "keyword", "embedding", "dispatch")))
         c.bench("toolsearch", "ToolSearch", "tool_use", status,
-                n=total, coverage="%d/4 模式" % len(modes), issues=issues)
+                n=total, coverage="%d/4 模式" % len(modes), issues=issues,
+                counts=[outcome_counts(c, ["toolsearch.mode_" + k for k in modes], "次", total)])
     else:
         c.bench("toolsearch", "ToolSearch", "tool_use", "missing")
 
@@ -199,7 +226,9 @@ def collect_go(c):
         c.eff("activationbench", "dynamic_tokens", "ActivationBench 动态激活 token", ab.get("dynamic_tokens"), "tokens", False)
         c.eff("activationbench", "static_tokens", "ActivationBench 静态挂载 token", ab.get("static_tokens"), "tokens", False)
         c.bench("activationbench", "ActivationBench", "tool_use", coverage_status(ab.get("static_pass_rate") is not None and ab.get("dynamic_pass_rate") is not None), n=ab.get("tasks"),
-                coverage="%s 题 × %s 轮" % (ab.get("tasks"), ab.get("runs")))
+                coverage="%s 题 × %s 轮" % (ab.get("tasks"), ab.get("runs")),
+                counts=[outcome_counts(c, ["activationbench." + k], "次", group=label)
+                        for k, label in (("static", "静态"), ("dynamic", "动态"))])
     else:
         c.bench("activationbench", "ActivationBench", "tool_use", "missing")
 
@@ -235,7 +264,8 @@ def collect_go(c):
                    (execution is None and an.get("agent_suite") == "passed"))
         c.bench("anthropic_skills", "Anthropic Skills", "tool_use", "ok" if complete else "failed",
                 coverage="2 个套件", issues=issues,
-                note=" · ".join(notes) if notes else None)
+                note=" · ".join(notes) if notes else None,
+                counts=[outcome_counts(c, ["anthropic_skills.agent_suite"], "题", group="Agent")])
         if an.get("agent_case_failures"):
             c.benchmarks[-1]["case_failures"] = an["agent_case_failures"]
     else:
@@ -253,7 +283,8 @@ def collect_tau(c):
             c.bench(bid, label, "agent_task", "missing")
             continue
         n = d.get("simulations")
-        c.score(bid, "avg_reward", label + " 平均奖励", d.get("avg_reward"), 1, "τ² 各领域平均奖励", headline=True, n=n)
+        valid = d.get("valid_simulations")
+        c.score(bid, "avg_reward", label + " 平均奖励", d.get("avg_reward"), 1, "τ² 各领域平均奖励", headline=True, n=valid)
         c.score(bid, "pass_hat_1", label + " pass^1", d.get("pass_hat_1"), 1, "τ² 各领域 pass^1", n=n)
         issues = []
         if d.get("missing_tasks"):
@@ -263,7 +294,10 @@ def collect_tau(c):
         if d.get("infra_error_count"):
             issues.append("基础设施错误 %d 次" % d["infra_error_count"])
         c.bench(bid, label, "agent_task", coverage_status(d.get("coverage_ok")), n=n,
-                coverage="%s/%s 次模拟" % (d.get("simulations"), d.get("expected_simulations")), issues=issues)
+                coverage="%s/%s 次模拟" % (d.get("simulations"), d.get("expected_simulations")), issues=issues,
+                counts=[sample_counts(n, valid, "次", d.get("expected_simulations"))])
+        c.benchmarks[-1]["error_count"] = d.get("error_count")
+        c.benchmarks[-1]["valid_simulations"] = valid
 
 
 def collect_knowledge(c):
@@ -290,7 +324,9 @@ def collect_knowledge(c):
         if d.get("errors"):
             issues.append("评估报错 %d 条" % d["errors"])
         c.bench(bid, label, "rag", coverage_status(d.get("coverage_ok") and bool(metrics) and not d.get("errors") and not incomplete), n=n,
-                coverage="%s/%s QA" % (n, d.get("expected_samples")), issues=issues)
+                coverage="%s/%s QA" % (n, d.get("expected_samples")), issues=issues,
+                counts=[sample_counts(n, None, "题", d.get("expected_samples"))],
+                note="制品只提供分片级 RAGAS 均值，未记录逐题有效评分数。")
 
 
 def collect_memory(c):
@@ -305,7 +341,9 @@ def collect_memory(c):
         c.score("memory-locomo", "f1_" + cat, LOCOMO_CATEGORY.get(cat, cat), value.get("f1"), 1,
                 "LoCoMo 按题型 F1", n=value.get("count"))
     c.bench("memory-locomo", "LoCoMo", "memory", coverage_status(d.get("coverage_ok")), n=n,
-            coverage="%s/%s 题" % (n, d.get("expected_questions")))
+            coverage="%s/%s 题" % (n, d.get("expected_questions")),
+            counts=[sample_counts(n, d.get("graded_questions"), "题", d.get("expected_questions"))],
+            note="空回答 %d 题" % d["empty_answers"] if d.get("empty_answers") is not None else None)
 
 
 def collect_summary(c):
@@ -323,7 +361,7 @@ def collect_summary(c):
         if d.get("missing_cases"):
             coverage += "，缺 %d 题" % d["missing_cases"]
         c.bench("summary-mtbench", "MT-Bench-101 摘要", "context", coverage_status(d.get("coverage_ok")), n=n,
-                coverage=coverage)
+                coverage=coverage, counts=[sample_counts(d.get("run_cases"), n, "题", d.get("expected_cases"))])
 
     for suffix, label in (("lme", "LongMemEval"), ("qmsum", "QMSum")):
         bid = "summary-" + suffix
@@ -344,7 +382,8 @@ def collect_summary(c):
             coverage += " · %s/%s 场会议" % (d.get("meetings"), d.get("expected_meetings"))
         issues = ["case 报错 %d 次" % d["errors"]] if d.get("errors") else []
         c.bench(bid, label, "context", coverage_status(d.get("coverage_ok") and not issues and (d.get("summary") or {}).get("avg_f1") is not None),
-                n=d.get("cases"), coverage=coverage, issues=issues)
+                n=d.get("cases"), coverage=coverage, issues=issues,
+                counts=[sample_counts(d.get("cases"), d.get("graded_summary_cases"), "题", d.get("expected_cases"))])
 
 
 def collect_skillcraft(c):
@@ -364,7 +403,10 @@ def collect_skillcraft(c):
     c.score("skillcraft", "pass_gain", "进化组 − 基线组通过率", gain, 100, "组内增益",
             headline=True, unit="百分点", n=n)
     c.bench("skillcraft", "SkillCraft", "skill_evolution", coverage_status(d.get("coverage_ok")), n=n,
-            coverage="%s/%s 题" % (n, d.get("expected_tasks")))
+            coverage="%s/%s 题" % (n, d.get("expected_tasks")),
+            counts=[sample_counts(d.get(arm + "_tasks"), (d.get("arm_counts", {}).get(arm) or {}).get("graded_tasks"),
+                                  "题", d.get("expected_tasks"), label)
+                    for arm, label in (("baseline", "基线组"), ("evolution", "进化组"))])
 
     if d.get("arm_counts"):
         bench = c.benchmarks[-1]
@@ -387,7 +429,8 @@ def collect_gaia(c):
     if d.get("timed_out"):
         issues.append("超时 %d 题" % d["timed_out"])
     c.bench("gaia", "GAIA", "reasoning", coverage_status(n and d.get("accuracy") is not None and not issues), n=n,
-            coverage="%s 题（%s）" % (n, d.get("dataset") or "-"), issues=issues)
+            coverage="%s 题（%s）" % (n, d.get("dataset") or "-"), issues=issues,
+            counts=[sample_counts(n, d.get("graded_cases"), "题")])
 
 
 SOURCES = {
@@ -565,6 +608,9 @@ def coverage_mismatch(metric, old, bench, prev_bench, case_groups):
     if left is not None and right is not None:
         return left != right
     n, prior_n = metric.get("n"), old.get("n")
+    if metric["id"].endswith(".avg_reward") and "valid_simulations" not in prev_bench:
+        # Legacy n counts all runs. Case, shard and error comparisons above still apply.
+        prior_n = None
     if bench["capability"] == "rag":
         # Legacy Knowledge summaries only carry the sample count of the whole bench.
         n = bench.get("n") if n is None else n
@@ -662,6 +708,8 @@ def build_scorecard(results_dir, previous, meta, threshold):
         m["capability"] = bench["capability"]
         m["prev"] = prev
         m["prev_n"] = old.get("n")
+        if m["id"].endswith(".avg_reward"):
+            m["prev_n"] = prev_benches.get(m["bench"], {}).get("valid_simulations")
         m["prev_passed"] = old.get("passed")
         m["delta"] = None
         # Missing rows may have been carried forward from an older scorecard.
@@ -712,7 +760,7 @@ def conclusions(card):
         verdict, level = "评测未全部完成", "bad"
     elif head_regress:
         verdict, level = "主指标有下降，建议复核", "warn"
-    elif partial or regressions:
+    elif partial or regressions or any(b.get("scoring_status") == "partial" for b in benches):
         verdict, level = "整体稳定，有局部问题需关注", "warn"
     elif exclusions:
         verdict, level = "部分指标无法对比", "warn"
@@ -722,10 +770,16 @@ def conclusions(card):
         verdict, level = "整体稳定，无明显退化", "good"
 
     lines = []
-    lines.append("共 %d 个 benchmark：%d 个完整，%d 个覆盖不全，%d 个失败，%d 个缺失。"
+    lines.append("共 %d 个 benchmark：%d 个运行完成，%d 个覆盖不全，%d 个执行失败，%d 个缺失。"
                  % (len(benches), len(ok), len(partial), len(failed), len(missing)))
+    partial_scores = [b["label"] for b in benches if result_status(b) == "部分有效"]
+    if partial_scores:
+        lines.append("已运行用例中有部分未取得有效评分：" + "、".join(partial_scores) + "。")
     for reason, count in sorted(exclusions.items()):
         lines.append("%d 项指标%s，保留原值，不计入升降榜。" % (count, reason))
+    unknown_scores = [b["label"] for b in benches if any(c["graded_count"] is None for c in b.get("counts", []))]
+    if unknown_scores:
+        lines.append("逐题有效评分数未记录：" + "、".join(unknown_scores) + "。")
     if not has_prev:
         lines.append("没有可用的历史评分卡，本次只展示实测值。")
     return {
@@ -742,7 +796,7 @@ def conclusions(card):
 # Rendering
 # --------------------------------------------------------------------------
 
-STATUS_TEXT = {"ok": "完整", "partial": "覆盖不全", "failed": "失败", "missing": "缺失"}
+STATUS_TEXT = {"ok": "运行完成", "partial": "覆盖不全", "failed": "失败", "missing": "缺失"}
 
 
 def esc(s):
@@ -831,7 +885,11 @@ def metric_value(m, previous=False):
         return {"passed": "通过", "failed": "失败", "missing": "缺失"}.get(value, value)
     unit = m["unit"]
     if unit == "0–1":
-        return "%.3f" % value
+        text = "%.3f" % value
+        if m["id"].endswith(".avg_reward"):
+            n = m.get("prev_n" if previous else "n")
+            return text + ("（分母 %d 次）" % n if n is not None else "（分母未记录）")
+        return text
     if unit == "百分点":
         return "%+.1f 个百分点" % value
     text = fmt(value, unit)
@@ -896,11 +954,13 @@ th{color:#6b7280;font-weight:500;background:#fafbfc}
 td,.num{font-variant-numeric:tabular-nums}
 td.num{text-align:right}
 .bench-table{table-layout:fixed}
-.scroll .bench-table{min-width:680px}
-.bench-table th:nth-child(1){width:20%}
-.bench-table th:nth-child(2),.bench-table th:nth-child(3){width:17%}
-.bench-table th:nth-child(4){width:32%}
-.bench-table th:nth-child(5){width:14%}
+.scroll .bench-table{min-width:960px}
+.bench-table th:nth-child(1){width:14%}
+.bench-table th:nth-child(2){width:12%}
+.bench-table th:nth-child(3){width:9%}
+.bench-table th:nth-child(4),.bench-table th:nth-child(5){width:13%}
+.bench-table th:nth-child(6){width:28%}
+.bench-table th:nth-child(7){width:11%}
 .bench-table td[rowspan]{font-weight:600;color:#334155}
 .bench-table td,.bench-table th{vertical-align:middle}
 .bench-table td{overflow-wrap:anywhere}
@@ -1033,10 +1093,30 @@ def bench_link(bid, text):
     return '<a href="#bench-%s" data-bench>%s</a>' % (esc(bid), esc(text))
 
 
+def count_text(bench, graded):
+    parts = []
+    for counts in bench.get("counts", []):
+        n = counts["graded_count" if graded else "run_count"]
+        total = counts["run_count" if graded else "expected_count"]
+        if n is None:
+            text = "未记录"
+        else:
+            text = ("%d/%d" % (n, total) if total is not None else str(n)) + " " + counts["unit"]
+        parts.append((counts["group"] + " " if counts["group"] else "") + text)
+    return " · ".join(parts) or "—"
+
+
+def result_status(bench):
+    if bench.get("scoring_status") == "partial" and bench["status"] in ("ok", "partial"):
+        return "部分有效"
+    return STATUS_TEXT[bench["status"]]
+
+
 def status_badge(bench):
-    if bench["status"] == "ok" and bench.get("arm_counts"):
-        return '<span class="st ok">运行完整</span>'
-    return '<span class="st %s">%s</span>' % (esc(bench["status"]), esc(STATUS_TEXT[bench["status"]]))
+    label = result_status(bench)
+    style = "partial" if label == "部分有效" else bench["status"]
+    return '<span class="st %s">%s</span>' % (esc(style), esc(label))
+
 
 
 def primary_score(bench, metrics, field):
@@ -1204,7 +1284,7 @@ def detail_value(m, previous):
 
 def benchmark_detail(card, row, bench, metrics):
     p = ['<article id="bench-%s"><h3>%s　%s</h3>' % (esc(bench["id"]), esc(bench["label"]), status_badge(bench))]
-    notes = [bench.get("coverage"), bench.get("note")] + bench["issues"]
+    notes = ["已运行 " + count_text(bench, False), "有效评分 " + count_text(bench, True), bench.get("coverage"), bench.get("note")] + bench["issues"]
     if row["reason"] and card.get("previous_run") is not None:
         notes.append("未纳入维度比较：" + row["reason"])
     p.extend('<p class="note">%s</p>' % esc(item) for item in notes if item)
@@ -1270,14 +1350,14 @@ def overview_section(card, benches, metrics):
                 value += '<small>实测分差 <b class="%s">%s</b></small>' % (change_color(reading), reading)
         else:
             complete = sum(benches[row["id"]]["status"] == "ok" for row in rows)
-            value += "<small>%d/%d 项评测完整</small>" % (complete, len(rows))
+            value += "<small>%d/%d 项运行完成</small>" % (complete, len(rows))
         p.append('<a class="cap" href="#cap-%s"><strong>%s</strong>%s</a>' %
                  (esc(dim["id"]), esc(dim["label"]), value))
     p.append('</nav>')
     for section, _ in SECTIONS:
         p.append('<h3 class="section">%s</h3><div class="scroll"><table class="bench-table"><thead><tr>'
-                 '<th>能力</th><th>Benchmark</th><th>状态与覆盖</th><th>计入维度的主指标</th><th class="num">%s</th>'
-                 '</tr></thead><tbody>' % (esc(section), "实测分差（点）" if has_baseline else "本次"))
+                 '<th>能力</th><th>Benchmark</th><th>状态</th><th>已运行</th><th>有效评分</th><th>本次主指标 / 成绩</th><th class="num">%s</th>'
+                 '</tr></thead><tbody>' % (esc(section), "实测分差（点）" if has_baseline else "历史对比"))
         for dim in dimensions:
             if dim["section"] != section:
                 continue
@@ -1288,7 +1368,7 @@ def overview_section(card, benches, metrics):
                 if i == 0:
                     p.append('<td id="cap-%s" rowspan="%d">%s</td>' %
                              (esc(dim["id"]), len(dim["benchmarks"]), esc(dim["label"])))
-                labels = '、'.join(esc(m["label"]) for m in primary) or '—'
+                labels = '<br>'.join(esc(m["label"] + " " + metric_value(m)) for m in primary) or '—'
                 if has_baseline:
                     previous = primary_score(row, metrics, "prev")
                     current = primary_score(row, metrics, "value")
@@ -1297,13 +1377,13 @@ def overview_section(card, benches, metrics):
                     else:
                         reading = signed_points(current - previous, 2)
                 else:
-                    labels = '<br>'.join(esc(m["label"]) for m in primary) or '—'
-                    reading = '<br>'.join(esc(metric_value(m)) for m in primary) or '—'
-                p.append('<td>%s</td><td>%s <small>%s</small></td><td>%s</td><td class="num %s">%s</td></tr>' %
-                         (bench_link(row["id"], bench["label"]), status_badge(bench), esc(bench.get("coverage") or "—"),
+                    reading = "—"
+                p.append('<td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td class="num %s">%s</td></tr>' %
+                         (bench_link(row["id"], bench["label"]), status_badge(bench), esc(count_text(bench, False)), esc(count_text(bench, True)),
                           labels, change_color(reading) if has_baseline else "flat", reading))
         p.append('</tbody></table></div>')
     p.append('<details class="calculation"><summary>计算口径与覆盖规则</summary>'
+             '<p>已运行列的分母是计划用例数，有效评分列的分母是已运行数。已判定的错误答案计入有效评分。</p>'
              '<p>卡片和表格的实测分差按每轮实际计分样本计算。每项主指标按量程折算到百分制，先在 benchmark 内等权平均，再在维度内等权平均。实测分差为本次得分减去基线得分。若两轮有效样本有变化，这个分差也会受到样本变化的影响。</p>'
              '<p>升降榜按可比指标计算。'
              '0–1 指标变化 0.01，或通过率变化 1 个百分点，均计为 1 个标准化点。维度内每项都可比时才给出综合变化。</p>'
@@ -1402,15 +1482,15 @@ def render_markdown(card):
                          (dim["label"], "%+.1f" % delta if delta is not None else "—",
                           dim["comparable"], len(dim["benchmarks"])))
     for section, capabilities in SECTIONS:
-        lines += ["", "## " + section, "", "| 能力 / Benchmark | 状态 | 主指标 | 本次 | 上次 | 实测变化 |",
-                  "|---|---|---|---:|---:|---:|"]
+        lines += ["", "## " + section, "", "| 能力 / Benchmark | 状态 | 已运行 | 有效评分 | 主指标 | 本次 | 上次 | 实测变化 |",
+                  "|---|---|---|---|---|---:|---:|---:|"]
         for cid, label in capabilities:
             for b in card["benchmarks"]:
                 if b["capability"] != cid:
                     continue
                 heads = [m for m in card["metrics"] if m["bench"] == b["id"] and m["headline"]]
                 for m in heads or [None]:
-                    cells = [label + " / " + b["label"], STATUS_TEXT[b["status"]]]
+                    cells = [label + " / " + b["label"], result_status(b), count_text(b, False), count_text(b, True)]
                     cells += [m["label"], metric_value(m), metric_value(m, True), metric_change(m)] if m else ["—"] * 4
                     lines.append("| " + " | ".join(cells) + " |")
     cases = agent_case_details(card)

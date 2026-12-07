@@ -73,6 +73,31 @@ class ReportTests(unittest.TestCase):
         self.assertIn('新增失败', rendered)
         self.assertIn("case-6", rendered)
 
+    def test_runs_scores_and_wrong_answers_are_distinct(self):
+        self.tools(True)
+        self.archive("tau-airline-final", {
+            "simulations": 3, "expected_simulations": 3, "valid_simulations": 2,
+            "avg_reward": .5, "pass_hat_1": 1 / 3, "coverage_ok": True, "error_count": 1})
+        card = self.card()
+        tau = build_report.bench_lookup(card)["tau-airline"]
+        self.assertEqual(tau["scoring_status"], "partial")
+        self.assertEqual(tau["error_count"], 1)
+        self.assertEqual(build_report.metric_lookup(card)["tau-airline.avg_reward"]["n"], 2)
+        self.assertEqual(build_report.metric_lookup(card)["tau-airline.pass_hat_1"]["n"], 3)
+        agent = build_report.bench_lookup(card)["anthropic_skills"]
+        self.assertEqual(agent["scoring_status"], "complete")
+        self.assertEqual(agent["counts"][0]["graded_count"], 8)
+        for output in (build_report.render_html(card), build_report.render_markdown(card)):
+            for value in ("3/3 次", "2/3 次", "0.500（分母 2 次）", "部分有效"):
+                self.assertIn(value, output)
+
+    def test_legacy_reward_denominator_stays_unknown(self):
+        self.archive("tau-final", {"simulations": 2, "expected_simulations": 2,
+                                   "coverage_ok": True, "avg_reward": .5, "infra_error_count": 1})
+        card = self.card()
+        self.assertIsNone(build_report.metric_lookup(card)["tau-retail.avg_reward"]["n"])
+        self.assertIn("0.500（分母未记录）", build_report.render_markdown(card))
+
     def test_agent_failures_keep_reasons_in_scorecard_html_and_markdown(self):
         reason = "missing <output> | result"
         failures = [
