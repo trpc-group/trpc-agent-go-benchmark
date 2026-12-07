@@ -21,7 +21,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 
 	skillrepo "trpc.group/trpc-go/trpc-agent-go/skill"
 )
@@ -58,62 +57,6 @@ type brandTokens struct {
 	Orange    string `json:"orange"`
 	Blue      string `json:"blue"`
 	Green     string `json:"green"`
-}
-
-func latestWorkspaceDir(workRoot string, execID string) (string, error) {
-	if strings.TrimSpace(workRoot) == "" {
-		return "", fmt.Errorf("empty work root")
-	}
-	prefix := "ws_" + safeExecID(execID) + "_"
-	ents, err := os.ReadDir(workRoot)
-	if err != nil {
-		return "", err
-	}
-	var (
-		bestName string
-		bestTime time.Time
-	)
-	for _, e := range ents {
-		if !e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if !strings.HasPrefix(name, prefix) {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		if bestName == "" || info.ModTime().After(bestTime) {
-			bestName = name
-			bestTime = info.ModTime()
-		}
-	}
-	if bestName == "" {
-		return "", mismatchf("workspace not found for %q", execID)
-	}
-	return filepath.Join(workRoot, bestName), nil
-}
-
-func safeExecID(s string) string {
-	return strings.Map(func(r rune) rune {
-		switch r {
-		case 'a', 'b', 'c', 'd', 'e', 'f', 'g',
-			'h', 'i', 'j', 'k', 'l', 'm', 'n',
-			'o', 'p', 'q', 'r', 's', 't', 'u',
-			'v', 'w', 'x', 'y', 'z',
-			'A', 'B', 'C', 'D', 'E', 'F', 'G',
-			'H', 'I', 'J', 'K', 'L', 'M', 'N',
-			'O', 'P', 'Q', 'R', 'S', 'T', 'U',
-			'V', 'W', 'X', 'Y', 'Z',
-			'0', '1', '2', '3', '4', '5', '6',
-			'7', '8', '9', '-', '_':
-			return r
-		default:
-			return '_'
-		}
-	}, s)
 }
 
 func verifyLaunchKitOutputs(

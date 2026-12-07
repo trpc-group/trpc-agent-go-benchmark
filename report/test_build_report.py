@@ -73,6 +73,26 @@ class ReportTests(unittest.TestCase):
         self.assertIn('新增失败', rendered)
         self.assertIn("case-6", rendered)
 
+    def test_agent_failures_keep_reasons_in_scorecard_html_and_markdown(self):
+        reason = "missing <output> | result"
+        failures = [
+            {"name": "pdf", "group": "doc", "failure_type": "assertion_failure", "reason": reason},
+            {"name": "deck", "group": "composed", "failure_type": "execution_error", "reason": "workspace unavailable"},
+        ]
+        self.archive("go-benchmarks-report", {
+            "benchmarks": {"anthropic_skills": {"tool_suite": "passed", "agent_execution": "error",
+                                               "agent_suite": "error", "agent_case_failures": failures}},
+            "case_outcomes": {"anthropic_skills.agent_suite": [
+                ["pdf", "doc", False], ["deck", "composed", None], ["deck", "doc", True]]},
+        })
+        card = self.card()
+        self.assertEqual(build_report.bench_lookup(card)["anthropic_skills"]["case_failures"], failures)
+        html, md = build_report.render_html(card), build_report.render_markdown(card)
+        self.assertIn("missing &lt;output&gt; | result", html)
+        self.assertIn("| 文档 | pdf | 未通过 | 用例未达预期 | missing &lt;output&gt; &#124; result |", md)
+        self.assertIn("| 组合 | deck | 执行异常 | 执行异常 | workspace unavailable |", md)
+        self.assertIn("| 文档 | deck | 通过 | — | — |", md)
+
     def test_first_build_and_missing_archive(self):
         self.tools(True)
         current = self.card()

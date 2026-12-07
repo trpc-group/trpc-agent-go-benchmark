@@ -57,6 +57,7 @@ type toolResult struct {
 }
 
 type runCapture struct {
+	workspace   *runWorkspace
 	ToolCalls   []toolCall
 	ToolResults []toolResult
 	AnswerText  string
@@ -211,16 +212,16 @@ func runAgentSuite(
 	if withExec && onlySkill == "" {
 		cases = append(cases,
 			agentCase{"composed", scenarioBrandLanding, func() error {
-				return runScenarioBrandLanding(r, repo, workRoot, debug, progress)
+				return runScenarioBrandLanding(r, repo, debug, progress)
 			}},
 			agentCase{"composed", scenarioLaunchKit, func() error {
-				return runScenarioLaunchKit(r, repo, workRoot, debug, progress)
+				return runScenarioLaunchKit(r, repo, debug, progress)
 			}},
 			agentCase{"composed", scenarioDocxToPPTX, func() error {
-				return runScenarioDocxToPPTX(r, workRoot, debug, progress)
+				return runScenarioDocxToPPTX(r, debug, progress)
 			}},
 			agentCase{"composed", scenarioTemplateToValidate, func() error {
-				return runScenarioTemplateToValidate(r, workRoot, debug, progress)
+				return runScenarioTemplateToValidate(r, debug, progress)
 			}},
 		)
 	}
@@ -235,7 +236,6 @@ const (
 func runTokenReportSuite(
 	repo skillrepo.Repository,
 	exec codeexecutor.CodeExecutor,
-	workRoot string,
 	modelName string,
 	allDocs bool,
 	debug bool,
@@ -267,7 +267,6 @@ func runTokenReportSuite(
 	a, err := runBrandLandingForTokenReport(
 		r,
 		repo,
-		workRoot,
 		progressiveSession,
 		debug,
 		progress,
@@ -290,7 +289,6 @@ func runTokenReportSuite(
 	b, err := runBrandLandingForTokenReport(
 		r,
 		repo,
-		workRoot,
 		fullSession,
 		debug,
 		progress,
@@ -430,9 +428,11 @@ type agentCase struct {
 }
 
 type agentCaseResult struct {
-	Group  string `json:"group"`
-	Name   string `json:"name"`
-	Passed *bool  `json:"passed"`
+	Group       string `json:"group"`
+	Name        string `json:"name"`
+	Passed      *bool  `json:"passed"`
+	FailureType string `json:"failure_type,omitempty"`
+	Reason      string `json:"reason,omitempty"`
 }
 
 // Only assertion failures are eligible for report-only mode. Any error from
@@ -451,13 +451,16 @@ func runAgentCases(cases []agentCase, workRoot string, progress bool) error {
 		progressf(progress, "Agent case [%d/%d]: %s/%s", i+1, len(cases), c.group, c.name)
 		err := c.run()
 		passed := err == nil
-		result := agentCaseResult{c.group, c.name, &passed}
+		result := agentCaseResult{Group: c.group, Name: c.name, Passed: &passed}
 		if err != nil {
 			failure := fmt.Errorf("%s/%s: %w", c.group, c.name, err)
+			result.Reason = shortFailureReason(err)
 			var mismatch *caseMismatch
 			if errors.As(err, &mismatch) {
+				result.FailureType = "assertion_failure"
 				mismatches = append(mismatches, failure)
 			} else {
+				result.FailureType = "execution_error"
 				result.Passed = nil
 				executionErrors = append(executionErrors, failure)
 			}
@@ -487,6 +490,21 @@ func runAgentCases(cases []agentCase, workRoot string, progress bool) error {
 		return &suiteQualityFailure{errors.Join(mismatches...)}
 	}
 	return nil
+}
+
+// Keep verbose model responses and multiline tool output in the job log.
+func shortFailureReason(err error) string {
+	line, _, _ := strings.Cut(err.Error(), "\n")
+	line, _, _ = strings.Cut(line, " tool_calls=")
+	line, _, _ = strings.Cut(line, " answer=")
+	if key := os.Getenv("OPENAI_API_KEY"); key != "" {
+		line = strings.ReplaceAll(line, key, "[redacted]")
+	}
+	chars := []rune(strings.TrimSpace(line))
+	if len(chars) > 240 {
+		return string(chars[:239]) + "…"
+	}
+	return string(chars)
 }
 
 func writeAgentCaseResults(workRoot string, results []agentCaseResult) error {
@@ -857,12 +875,16 @@ func runOnce(
 	debug bool,
 	progress bool,
 ) (runCapture, error) {
-	events, err := r.Run(context.Background(), userID, sessionID, msg)
+	ws := &runWorkspace{}
+	ctx := context.WithValue(context.Background(), workspaceCaptureKey{}, ws)
+	events, err := r.Run(ctx, userID, sessionID, msg)
 	if err != nil {
 		return runCapture{}, err
 	}
 	pr := newAgentPrinter(progress, debug)
-	return collect(events, pr)
+	capture, err := collect(events, pr)
+	capture.workspace = ws
+	return capture, err
 }
 
 type agentPrinter struct {
@@ -1237,7 +1259,6 @@ type runToolCall struct {
 func runScenarioBrandLanding(
 	r runner.Runner,
 	repo skillrepo.Repository,
-	workRoot string,
 	debug bool,
 	progress bool,
 ) error {
@@ -1261,7 +1282,7 @@ func runScenarioBrandLanding(
 	); err != nil {
 		return fmt.Errorf("scenario brand-landing: %w", err)
 	}
-	wsDir, err := latestWorkspaceDir(workRoot, sessionID)
+	wsDir, err := cap.workspace.directory()
 	if err != nil {
 		return fmt.Errorf("scenario brand-landing: %w", err)
 	}
@@ -1274,7 +1295,6 @@ func runScenarioBrandLanding(
 func runBrandLandingForTokenReport(
 	r runner.Runner,
 	repo skillrepo.Repository,
-	workRoot string,
 	sessionID string,
 	debug bool,
 	progress bool,
@@ -1298,7 +1318,7 @@ func runBrandLandingForTokenReport(
 	); err != nil {
 		return cap, err
 	}
-	wsDir, err := latestWorkspaceDir(workRoot, sessionID)
+	wsDir, err := cap.workspace.directory()
 	if err != nil {
 		return cap, err
 	}
@@ -1311,7 +1331,6 @@ func runBrandLandingForTokenReport(
 func runScenarioLaunchKit(
 	r runner.Runner,
 	repo skillrepo.Repository,
-	workRoot string,
 	debug bool,
 	progress bool,
 ) error {
@@ -1342,7 +1361,7 @@ func runScenarioLaunchKit(
 	); err != nil {
 		return fmt.Errorf("scenario launch-kit: %w", err)
 	}
-	wsDir, err := latestWorkspaceDir(workRoot, sessionID)
+	wsDir, err := cap.workspace.directory()
 	if err != nil {
 		return fmt.Errorf("scenario launch-kit: %w", err)
 	}
@@ -1354,7 +1373,6 @@ func runScenarioLaunchKit(
 
 func runScenarioDocxToPPTX(
 	r runner.Runner,
-	workRoot string,
 	debug bool,
 	progress bool,
 ) error {
@@ -1370,7 +1388,7 @@ func runScenarioDocxToPPTX(
 	if err := requireSuccessfulSkillRun(cap, skillPPTX, debug); err != nil {
 		return fmt.Errorf("scenario docx: %w", err)
 	}
-	wsDir, err := latestWorkspaceDir(workRoot, sessionID)
+	wsDir, err := cap.workspace.directory()
 	if err != nil {
 		return fmt.Errorf("scenario docx: %w", err)
 	}
@@ -1382,7 +1400,6 @@ func runScenarioDocxToPPTX(
 
 func runScenarioTemplateToValidate(
 	r runner.Runner,
-	workRoot string,
 	debug bool,
 	progress bool,
 ) error {
@@ -1407,7 +1424,7 @@ func runScenarioTemplateToValidate(
 	); err != nil {
 		return fmt.Errorf("scenario template: %w", err)
 	}
-	wsDir, err := latestWorkspaceDir(workRoot, sessionID)
+	wsDir, err := cap.workspace.directory()
 	if err != nil {
 		return fmt.Errorf("scenario template: %w", err)
 	}

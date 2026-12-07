@@ -236,6 +236,8 @@ def collect_go(c):
         c.bench("anthropic_skills", "Anthropic Skills", "tool_use", "ok" if complete else "failed",
                 coverage="2 个套件", issues=issues,
                 note=" · ".join(notes) if notes else None)
+        if an.get("agent_case_failures"):
+            c.benchmarks[-1]["case_failures"] = an["agent_case_failures"]
     else:
         c.bench("anthropic_skills", "Anthropic Skills", "tool_use", "missing")
 
@@ -777,7 +779,15 @@ def agent_case_details(card):
     rows = index_case_rows(card.get("case_outcomes", {}).get("anthropic_skills.agent_suite", []))
     groups = {"doc": "文档", "extra": "附加", "composed": "组合", "": "组合"}
     statuses = {True: "通过", False: "未通过", None: "执行异常"}
-    return [(groups.get(group, group), name, statuses[value]) for (name, group), value in rows.items()]
+    bench = bench_lookup(card).get("anthropic_skills", {})
+    failures = {(f["name"], f["group"]): f for f in bench.get("case_failures", [])}
+    failure_types = {"assertion_failure": "用例未达预期", "execution_error": "执行异常"}
+    details = []
+    for (name, group), value in rows.items():
+        failure = failures.get((name, group), {})
+        details.append((groups.get(group, group), name, statuses[value],
+                        failure_types.get(failure.get("failure_type"), "—"), failure.get("reason") or "—"))
+    return details
 
 
 def metric_value(m, previous=False):
@@ -1181,9 +1191,9 @@ def benchmark_detail(card, row, bench, metrics):
     if bench["id"] == "anthropic_skills":
         agent = agent_case_details(card)
         if agent:
-            p.append('<h4>Agent 用例结果</h4><div class="scroll"><table><thead><tr><th>分组</th><th>用例</th><th>本次结果</th></tr></thead><tbody>')
-            for group, name, outcome in agent:
-                p.append('<tr><td>%s</td><td>%s</td><td>%s</td></tr>' % (esc(group), esc(name), esc(outcome)))
+            p.append('<h4>Agent 用例结果</h4><div class="scroll"><table><thead><tr><th>分组</th><th>用例</th><th>本次结果</th><th>失败类型</th><th>原因</th></tr></thead><tbody>')
+            for fields in agent:
+                p.append("<tr>" + "".join("<td>%s</td>" % esc(item) for item in fields) + "</tr>")
             p.append('</tbody></table></div>')
     groups = [(key, group) for key, group in card["case_comparison"]["groups"].items()
               if key.split(".")[0] == bench["id"]]
@@ -1363,9 +1373,10 @@ def render_markdown(card):
                     lines.append("| " + " | ".join(cells) + " |")
     cases = agent_case_details(card)
     if cases:
-        lines += ["", "## Agent 用例结果", "", "| 分组 | 用例 | 本次结果 |", "|---|---|---|"]
-        for group, name, state in cases:
-            lines.append("| %s | %s | %s |" % (group, name.replace("|", "\\|"), state))
+        lines += ["", "## Agent 用例结果", "", "| 分组 | 用例 | 本次结果 | 失败类型 | 原因 |", "|---|---|---|---|---|"]
+        for fields in cases:
+            cells = [esc(item).replace("|", "&#124;").replace("\n", " ") for item in fields]
+            lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines) + "\n"
 
 

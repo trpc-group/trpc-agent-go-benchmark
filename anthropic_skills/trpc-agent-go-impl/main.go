@@ -136,12 +136,11 @@ func main() {
 
 	if suite == suiteTokenReport {
 		must(checkAgentEnv(*flagModel), "agent env")
-		exec := localexec.New(localexec.WithWorkDir(tokenWorkRoot))
+		exec := newObservedExecutor(tokenWorkRoot)
 		must(
 			runTokenReportSuite(
 				repo,
 				exec,
-				tokenWorkRoot,
 				*flagModel,
 				*flagTokenReportAllDocs,
 				*flagDebug,
@@ -172,7 +171,7 @@ func main() {
 
 	if suite == suiteAgent || suite == suiteAll {
 		must(checkAgentEnv(*flagModel), "agent env")
-		exec := localexec.New(localexec.WithWorkDir(agentWorkRoot))
+		exec := newObservedExecutor(agentWorkRoot)
 		err := runAgentSuite(
 			repo,
 			exec,
