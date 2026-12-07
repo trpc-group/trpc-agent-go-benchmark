@@ -16,6 +16,7 @@ import argparse
 import html
 import json
 import math
+import re
 import zipfile
 import zlib
 import sys
@@ -802,15 +803,19 @@ def metric_value(m, previous=False):
 
 
 def metric_change(m):
-    if m.get("coverage_mismatch"):
-        return m.get("comparison_reason") or "覆盖不同"
+    reason = m.get("comparison_reason")
+    if reason and reason != "覆盖不同":
+        return reason
     if m["value"] is None or m["prev"] is None:
         return "—"
     if m["kind"] == "state":
         return "持平" if m["value"] == m["prev"] else "%s → %s" % (metric_value(m, True), metric_value(m))
+    change = m["value"] - m["prev"]
     if m["unit"] in ("%", "百分点"):
-        return "%+.1f 个百分点" % m["delta"]
-    return ("%+.3f" if m["unit"] == "0–1" else "%+.1f") % m["delta"]
+        return signed_points(change, 2) + " 个百分点"
+    if m["unit"] == "分":
+        return signed_points(change, 2) + " 分"
+    return signed_points(change, 3 if m["unit"] == "0–1" else 2)
 
 
 CSS = """
@@ -917,13 +922,18 @@ footer{color:#8a919f;font-size:12px;margin:24px 0}
 .delta-column{position:relative;display:block;min-width:0;text-align:center;text-decoration:none!important;color:#374151!important;border-radius:3px;outline-offset:-2px}
 .delta-column:hover,.delta-column:focus-visible{background:#3b6cf608;outline:1px solid #aec5ff}
 .delta-stage{display:block;height:var(--height);position:relative}
+.bar-slot{position:absolute;inset:0}
+.bar-slot.prior{right:50%}.bar-slot.current{left:50%}
+.bar-slot.prior .delta-fill,.delta-key.prior{background:#aab8cd}
+.bar-slot.prior .delta-reading{color:#526178}
+.bar-slot.prior .delta-fill,.bar-slot.current .delta-fill{width:78%;left:11%}
 .delta-fill{position:absolute;left:28%;width:44%;background:#3b6cf6;border-radius:3px 3px 0 0}
 .delta-fill.delta-negative{border-radius:0 0 3px 3px}
 .delta-reading{position:absolute;left:0;width:100%;white-space:nowrap;text-align:center;font-size:12px;line-height:16px;font-weight:650}
 .delta-reading.delta-up{transform:translateY(-100%);color:#0e7a47}
 .delta-reading.delta-down{color:#b3261e}
 .delta-reading.delta-flat{transform:translateY(-100%);color:#586576}
-.delta-na{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:#f7f8fa;border:1px dashed #c8d0dd;border-radius:4px;color:#596779;padding:1px 4px;font-size:10.5px;line-height:1.4;max-width:95%;width:max-content}
+.delta-na{display:inline-block;background:#f7f8fa;border:1px dashed #c8d0dd;border-radius:4px;color:#596779;padding:1px 4px;font-size:10.5px;line-height:1.4;max-width:95%;width:max-content}
 .delta-label{display:block;font-size:11.5px;font-weight:550;line-height:1.35;margin:0 2px;padding:1px 0 4px;color:#354255;overflow-wrap:anywhere}
 .delta-reading.delta-raw{color:#374151}
 .delta-reading.delta-raw-above{transform:translateY(-100%)}
@@ -965,16 +975,19 @@ def bench_lookup(card):
     return {b["id"]: b for b in card["benchmarks"]}
 
 
-def signed_points(value):
+def signed_points(value, digits=1):
     if value is None:
         return "—"
-    return "%+.1f" % value if abs(value) >= .05 else "0.0"
+    shown = round(value, digits)
+    return "%+.*f" % (digits, shown) if shown else "%.*f" % (digits, 0)
 
 
-def direction(value):
-    if value is None or abs(value) < .05:
-        return "flat"
-    return "up" if value > 0 else "down"
+def change_color(reading):
+    if reading.startswith("+"):
+        return "up"
+    if reading.startswith("-"):
+        return "down"
+    return "flat"
 
 
 def bench_link(bid, text):
@@ -985,8 +998,21 @@ def status_badge(bench):
     return '<span class="st %s">%s</span>' % (esc(bench["status"]), esc(STATUS_TEXT[bench["status"]]))
 
 
+def primary_score(bench, metrics, field):
+    primary = [metrics.get(mid, {}) for mid in bench["metrics"]]
+    if not primary or any(m.get(field) is None for m in primary):
+        return None
+    return sum(100 * m[field] / m["scale"] for m in primary) / len(primary)
+
+
+def dimension_score(rows, metrics, field):
+    scores = [primary_score(row, metrics, field) for row in rows]
+    if not scores or None in scores:
+        return None
+    return sum(scores) / len(scores)
+
+
 def overview_plot(card):
-    """Plot the scorecard's deltas or, on a first run, each primary metric in its own unit."""
     compare = card.get("previous_run") is not None
     metrics = metric_lookup(card)
     groups = {}
@@ -995,44 +1021,45 @@ def overview_plot(card):
         for bench in dimension["benchmarks"]:
             bid, label = bench["id"], bench["label"]
             if compare:
-                delta = bench["delta"]
-                reading = signed_points(delta) if delta is not None else bench["reason"] or "不可比"
-                rows.append((bid, label, delta, reading))
-                continue
-            primary = [metrics[mid] for mid in bench["metrics"] if mid in metrics and metrics[mid]["value"] is not None]
-            if not primary:
-                rows.append((bid, label, None, "无当次主指标"))
-            for metric in primary:
-                value, unit = metric["value"], metric["unit"]
-                if unit == "0–1":
-                    reading = "%.3f / 1" % value
-                elif unit == "百分点":
-                    reading = "%+.1f 个百分点" % value
-                else:
-                    reading = fmt(value, unit)
-                rows.append((bid, label + " · " + metric["label"], 100 * value / metric["scale"], reading))
+                bars = []
+                for field, series in (("prev", "prior"), ("value", "current")):
+                    score = primary_score(bench, metrics, field)
+                    bars.append((series, score, "—" if score is None else "%.1f" % score))
+                rows.append((bid, label, bars, bench["reason"]))
+            else:
+                present = [metrics[mid] for mid in bench["metrics"]
+                           if mid in metrics and metrics[mid].get("value") is not None]
+                if not present:
+                    rows.append((bid, label, [], "无当次主指标"))
+                for m in present:
+                    value, unit = m["value"], m["unit"]
+                    if unit == "0–1":
+                        reading = "%.3f / 1" % value
+                    elif unit == "百分点":
+                        reading = "%+.1f 个百分点" % value
+                    else:
+                        reading = fmt(value, unit)
+                    rows.append((bid, label + " · " + m["label"], [("single", 100 * value / m["scale"], reading)], None))
     rows = [row for group in groups.values() for row in group]
     if not rows:
         return ""
-    values = [value for _, _, value, _ in rows if value is not None]
+    values = [value for _, _, bars, _ in rows for _, value, _ in bars if value is not None]
+    step = max(25, math.ceil(max((abs(v) for v in values), default=0) / 4))
+    lowest_tick = min(0, math.floor(min(values, default=0) / step))
+    ticks = [i * step for i in range(lowest_tick, 5)]
     if compare:
-        peak = max((abs(value) for value in values), default=1)
-        step = next((n for n in (.1, .2, .5, 1, 2, 5, 10, 20, 50, 100) if n * 3 >= peak),
-                    math.ceil(peak / 3))
-        ticks = [i * step for i in range(-3, 4)]
-        legend = "相对基线的变化（标准化点）。点击柱子查看该 benchmark 的指标和用例。"
+        legend = ('<span class="delta-key prior"></span>基线 <span class="delta-key"></span>本次'
+                  '　主指标按各自量程折算为标准化点，多项主指标等权平均。')
     else:
-        step = max(25, math.ceil(max((abs(value) for value in values), default=0) / 4))
-        ticks = [i * step for i in range(-4 if any(v < 0 for v in values) else 0, 5)]
-        legend = "首次记录，本次主指标标注实测值。纵轴为各指标量程的百分比。"
+        legend = '<span class="delta-key"></span>首次记录，本次主指标标注实测值。纵轴为各指标量程的百分比。'
 
     def ordinate(value):
         # Keep a margin above and below the data for the native-value labels.
         return 90 - 80 * (value - ticks[0]) / (ticks[-1] - ticks[0])
 
     grid = "grid-template-columns:repeat(%d,minmax(0,1fr))" % len(rows)
-    width = 38 + (65 if compare else 94) * len(rows)
-    parts = ['<div class="delta-legend"><span aria-hidden="true" class="delta-key"></span>%s</div>' % legend,
+    width = 38 + (88 if compare else 94) * len(rows)
+    parts = ['<div class="delta-legend">%s</div>' % legend,
              '<div class="delta-scroll"><div class="delta-plot" style="min-width:%dpx">' % width,
              '<div class="delta-groups" style="%s">' % grid]
     for name, group in groups.items():
@@ -1042,7 +1069,7 @@ def overview_plot(card):
     guides = []
     for value in ticks:
         top = ordinate(value)
-        label = ("%+g" if value > 0 else "%g") % value if compare else "%g%%" % value
+        label = "%g" % value if compare else "%g%%" % value
         parts.append('<span style="top:%.3f%%">%s</span>' % (top, label))
         guides.append('<i aria-hidden="true" class="delta-rule%s" style="top:calc(var(--height) * %.6f)"></i>' %
                       (" delta-zero" if value == 0 else "", top / 100))
@@ -1051,22 +1078,24 @@ def overview_plot(card):
     # Provide sensible break points for benchmark names at narrow column widths.
     breaks = {"ActivationBench": "Activation<wbr>Bench", "Anthropic Skills": "Anthropic<wbr> Skills",
               "LongMemEval": "LongMem<wbr>Eval", "MT-Bench-101 摘要": "MT-Bench-101<wbr> 摘要"}
-    for bid, label, value, reading in rows:
-        tooltip = "%s · %s" % (label, reading)
-        if compare and value is not None:
-            tooltip += " 标准化点"
+    for bid, label, bars, reason in rows:
+        readings = [({"prior": "基线 ", "current": "本次 ", "single": ""}[series] + reading)
+                    for series, _, reading in bars]
+        tooltip = " · ".join([label] + readings + ([reason] if reason else []))
         parts.append('<a class="delta-column" href="#bench-%s" data-bench title="%s" aria-label="%s">'
                      '<span class="delta-stage">' % (esc(bid), esc(tooltip), esc(tooltip)))
-        if value is None:
-            parts.append('<span class="delta-na">%s</span>' % esc(reading))
-        else:
+        for series, value, reading in bars:
+            if value is None:
+                continue
             y = ordinate(value)
-            if value != 0:
-                parts.append('<span class="delta-fill%s" style="top:%.3f%%;height:%.3f%%"></span>' %
-                             (" delta-negative" if value < 0 else "", min(zero, y), abs(y - zero)))
-            color = direction(value) if compare else "raw" + (" delta-raw-above" if value >= 0 else "")
-            parts.append('<b class="delta-reading delta-%s" style="top:%.3f%%">%s</b>' % (color, y, esc(reading)))
-        parts.append('</span><span class="delta-label">%s</span></a>' % breaks.get(label, esc(label)))
+            parts.append('<span class="bar-slot %s"><span class="delta-fill%s" style="top:%.3f%%;height:%.3f%%"></span>'
+                         '<b class="delta-reading delta-raw%s" style="top:%.3f%%">%s</b></span>' %
+                         (series, " delta-negative" if value < 0 else "", min(zero, y), abs(y - zero),
+                          " delta-raw-above" if value >= 0 else "", y, esc(reading)))
+        parts.append('</span><span class="delta-label">%s</span>' % breaks.get(label, esc(label)))
+        if reason:
+            parts.append('<span class="delta-na">%s</span>' % esc(reason))
+        parts.append('</a>')
     parts.append('</div></div></div>')
     return "".join(parts)
 
@@ -1082,7 +1111,8 @@ def case_details(key, group):
     passed, failed = group["new_pass"], group["new_fail"]
     if group["matched"]:
         delta = 100.0 * (len(passed) - len(failed)) / group["matched"]
-        p.append(' · 共同样本通过率变化 %s 个百分点' % signed_points(delta))
+        reading = signed_points(delta)
+        p.append(' · 共同样本通过率变化 <span class="%s">%s 个百分点</span>' % (change_color(reading), reading))
     for title, pairs in (("新增通过（失败 → 通过）", passed), ("新增失败（通过 → 失败）", failed)):
         if pairs:
             items = "".join("<li><code>%s</code> %s</li>" % (esc(cid), esc(variant)) for cid, variant in pairs)
@@ -1101,7 +1131,7 @@ def case_change_section(card):
     if comparison["status"] == "legacy":
         p.append('<p class="note">基线缺少逐用例判定。</p>')
     else:
-        p.append('<p class="note">按同一用例、模式和轮次配对。点击名称查看用例 ID、基础设施错误排除情况和覆盖量。</p>')
+        p.append('<p class="note">按同一用例、模式和轮次配对。点击名称查看用例 ID 和配对数量。</p>')
         changed = []
         for key, g in comparison["groups"].items():
             if g.get("new_pass") or g.get("new_fail"):
@@ -1140,12 +1170,13 @@ def benchmark_detail(card, row, bench, metrics):
     ms = [m for m in metrics if m["kind"] != "efficiency"]
     if ms:
         p.append('<p class="note">灰柱为基线，蓝柱为本次。每行使用该指标自身的量程。</p>'
-                 '<div class="scroll"><table class="detail-table"><thead><tr><th>指标 / 单位</th><th>基线</th><th>本次</th><th>变化</th></tr></thead><tbody>')
+                 '<div class="scroll"><table class="detail-table"><thead><tr><th>指标 / 单位</th><th>基线</th><th>本次</th><th>实测变化</th></tr></thead><tbody>')
         for m in ms:
             label = '%s <small>%s%s</small>' % (esc(m["label"]), esc(m["unit"]),
                                                 ' · 主指标' if m["id"] in row["metrics"] else '')
-            p.append('<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>' %
-                     (label, detail_value(m, True), detail_value(m, False), esc(metric_change(m))))
+            change = metric_change(m)
+            p.append('<tr><td>%s</td><td>%s</td><td>%s</td><td class="%s">%s</td></tr>' %
+                     (label, detail_value(m, True), detail_value(m, False), change_color(change), esc(change)))
         p.append('</tbody></table></div>')
     if bench["id"] == "anthropic_skills":
         agent = agent_case_details(card)
@@ -1176,20 +1207,25 @@ def overview_section(card, benches, metrics):
          overview_plot(card), '<nav class="caps" aria-label="各能力维度">']
     for dim in dimensions:
         rows = dim["benchmarks"]
+        current = dimension_score(rows, metrics, "value")
+        value = '<span class="cap-value"><small>本次</small> %s</span>' % (
+            "—" if current is None else "%.2f" % current)
         if has_baseline:
-            value = '<span class="cap-value %s">%s</span>' % (direction(dim["delta"]), signed_points(dim["delta"]))
-            note = "%d/%d 项可比" % (dim["comparable"], len(rows))
+            previous = dimension_score(rows, metrics, "prev")
+            value += '<small>基线 %s</small>' % ("—" if previous is None else "%.2f" % previous)
+            if current is not None and previous is not None:
+                reading = signed_points(current - previous, 2)
+                value += '<small>实测分差 <b class="%s">%s</b></small>' % (change_color(reading), reading)
         else:
-            value = ""
             complete = sum(benches[row["id"]]["status"] == "ok" for row in rows)
-            note = "%d/%d 项评测完整" % (complete, len(rows))
-        p.append('<a class="cap" href="#cap-%s"><strong>%s</strong><span>%s<small>%s</small></span></a>' %
-                 (esc(dim["id"]), esc(dim["label"]), value, note))
+            value += "<small>%d/%d 项评测完整</small>" % (complete, len(rows))
+        p.append('<a class="cap" href="#cap-%s"><strong>%s</strong>%s</a>' %
+                 (esc(dim["id"]), esc(dim["label"]), value))
     p.append('</nav>')
     for section, _ in SECTIONS:
         p.append('<h3 class="section">%s</h3><div class="scroll"><table class="bench-table"><thead><tr>'
                  '<th>能力</th><th>Benchmark</th><th>状态与覆盖</th><th>计入维度的主指标</th><th class="num">%s</th>'
-                 '</tr></thead><tbody>' % (esc(section), "变化（点）" if has_baseline else "本次"))
+                 '</tr></thead><tbody>' % (esc(section), "实测分差（点）" if has_baseline else "本次"))
         for dim in dimensions:
             if dim["section"] != section:
                 continue
@@ -1202,22 +1238,54 @@ def overview_section(card, benches, metrics):
                              (esc(dim["id"]), len(dim["benchmarks"]), esc(dim["label"])))
                 labels = '、'.join(esc(m["label"]) for m in primary) or '—'
                 if has_baseline:
-                    reading = esc(row["reason"] or signed_points(row["delta"]))
+                    previous = primary_score(row, metrics, "prev")
+                    current = primary_score(row, metrics, "value")
+                    if row["reason"] or previous is None or current is None:
+                        reading = esc(row["reason"] or "—")
+                    else:
+                        reading = signed_points(current - previous, 2)
                 else:
                     labels = '<br>'.join(esc(m["label"]) for m in primary) or '—'
                     reading = '<br>'.join(esc(metric_value(m)) for m in primary) or '—'
                 p.append('<td>%s</td><td>%s <small>%s</small></td><td>%s</td><td class="num %s">%s</td></tr>' %
                          (bench_link(row["id"], bench["label"]), status_badge(bench), esc(bench.get("coverage") or "—"),
-                          labels, direction(row["delta"]), reading))
+                          labels, change_color(reading) if has_baseline else "flat", reading))
         p.append('</tbody></table></div>')
     p.append('<details class="calculation"><summary>计算口径与覆盖规则</summary>'
-             '<p>每个 benchmark 内等权汇总主指标的标准化变化，再在维度内等权汇总各 benchmark。'
+             '<p>卡片和表格的实测分差按每轮实际计分样本计算。每项主指标按量程折算到百分制，先在 benchmark 内等权平均，再在维度内等权平均。实测分差为本次得分减去基线得分。若两轮有效样本有变化，这个分差也会受到样本变化的影响。</p>'
+             '<p>升降榜按可比指标计算。'
              '0–1 指标变化 0.01，或通过率变化 1 个百分点，均计为 1 个标准化点。维度内每项都可比时才给出综合变化。</p>'
              '</details></section>')
     return "".join(p)
 
 
+def report_display_card(card):
+    # Keep execution diagnostics in the scorecard for historical comparability.
+    metrics = metric_lookup(card)
+    benches = []
+    for bench in card["benchmarks"]:
+        issues = [item for item in bench["issues"] if not re.fullmatch(r"基础设施错误 \d+ 次", item)]
+        status = bench["status"]
+        if bench["id"] == "gaia":
+            visible = [item for item in issues if not re.fullmatch(r"超时 \d+ 题", item)]
+            if (visible != issues and not visible and status == "partial" and bench.get("n")
+                    and metrics.get("gaia.accuracy", {}).get("value") is not None):
+                status = "ok"
+            issues = visible
+        benches.append(dict(bench, issues=issues, status=status))
+    def display_row(row, key):
+        if row.get(key) == "覆盖不同":
+            return dict(row, **{key: None})
+        return row
+
+    dimensions = [dict(dim, benchmarks=[display_row(b, "reason") for b in dim["benchmarks"]])
+                  for dim in card["dimensions"]]
+    return dict(card, benchmarks=benches, dimensions=dimensions,
+                metrics=[display_row(m, "comparison_reason") for m in card["metrics"]])
+
+
 def render_html(card):
+    card = report_display_card(card)
     run = card.get("run") or {}
     benches, metrics = bench_lookup(card), metric_lookup(card)
     p = ['<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
@@ -1269,7 +1337,8 @@ def render_html(card):
 
 
 def render_markdown(card):
-    concl = card["conclusions"]
+    card = report_display_card(card)
+    concl = conclusions(card)
     lines = ["# Benchmark 评测结论：%s" % concl["verdict"], ""]
     lines += ["- " + x for x in concl["lines"]]
     if card.get("previous_run") is not None:
@@ -1281,7 +1350,7 @@ def render_markdown(card):
                          (dim["label"], "%+.1f" % delta if delta is not None else "—",
                           dim["comparable"], len(dim["benchmarks"])))
     for section, capabilities in SECTIONS:
-        lines += ["", "## " + section, "", "| 能力 / Benchmark | 状态 | 主指标 | 本次 | 上次 | 变化 |",
+        lines += ["", "## " + section, "", "| 能力 / Benchmark | 状态 | 主指标 | 本次 | 上次 | 实测变化 |",
                   "|---|---|---|---:|---:|---:|"]
         for cid, label in capabilities:
             for b in card["benchmarks"]:

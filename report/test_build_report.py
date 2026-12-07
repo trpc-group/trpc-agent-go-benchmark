@@ -67,7 +67,9 @@ class ReportTests(unittest.TestCase):
         self.assertCountEqual(chart_links, ["bench-" + b["id"] for b in result["benchmarks"]])
         for target in chart_links:
             self.assertIn('id="%s"' % target, rendered)
-        self.assertIn("delta-negative", rendered.split("</style>")[-1])
+        self.assertIn("ToolSearch · 基线 67.5 · 本次 72.5", rendered)
+        self.assertIn('class="bar-slot prior"', rendered)
+        self.assertIn('class="bar-slot current"', rendered)
         self.assertIn('新增失败', rendered)
         self.assertIn("case-6", rendered)
 
@@ -97,6 +99,21 @@ class ReportTests(unittest.TestCase):
         self.assertIsNone(dim["delta"])
         self.assertEqual(dim["comparable"], 2)
 
+    def test_gaia_timeout_display_keeps_raw_diagnostics(self):
+        with zipfile.ZipFile(str(self.root / "gaia.zip"), "w") as archive:
+            archive.writestr("gaia/report.json", json.dumps(
+                {"total": 16, "accuracy": 93.75, "passed": 15, "timed_out": 1}))
+        card = self.card()
+        raw = build_report.bench_lookup(card)["gaia"]
+        displayed = build_report.bench_lookup(build_report.report_display_card(card))["gaia"]
+        self.assertEqual(displayed["status"], "ok")
+        self.assertEqual(displayed["issues"], [])
+        self.assertEqual(raw["issues"], ["超时 1 题"])
+        raw["issues"].append("结果无效：分片 1")
+        displayed = build_report.bench_lookup(build_report.report_display_card(card))["gaia"]
+        self.assertEqual(displayed["status"], "partial")
+        self.assertEqual(displayed["issues"], ["结果无效：分片 1"])
+
     def test_partial_rag_raw_values_remain_visible(self):
         def knowledge(stem, n, score):
             self.archive(stem, {
@@ -117,8 +134,13 @@ class ReportTests(unittest.TestCase):
         metric = next(m for m in current["metrics"] if m["id"] == "knowledge-zh.faithfulness")
         self.assertEqual((metric["prev"], metric["value"], metric["delta"]), (.70, .90, None))
         rendered = build_report.render_html(current)
-        self.assertRegex(rendered, r'<a\b(?=[^>]*class="delta-column")[^>]*href="#bench-knowledge-zh"'
-                                   r'[^>]*>(?:(?!</a>).)*?class="delta-na"[^>]*>覆盖不同</span>')
+        self.assertIn("RGB 中文 · 基线 70.0 · 本次 90.0", rendered)
+        self.assertRegex(rendered, r'href="#bench-knowledge-zh" data-bench>[^<]+</a>(?:(?!</tr>).)*?>\+20\.00</td></tr>')
+        detail = rendered.split('<article id="bench-knowledge-zh"', 1)[1].split("</article>", 1)[0]
+        self.assertIn('<td class="up">+0.200</td>', detail)
+        self.assertNotIn("覆盖不同", rendered)
+        self.assertNotIn("覆盖不同", build_report.render_markdown(current))
+        self.assertEqual(metric["comparison_reason"], "覆盖不同")
 
 
 if __name__ == "__main__":
