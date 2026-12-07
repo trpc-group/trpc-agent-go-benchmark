@@ -41,6 +41,32 @@ class ReportTests(unittest.TestCase):
     def dimension(self, card, dim):
         return next(d for d in card["dimensions"] if d["id"] == dim)
 
+    def test_explicit_baseline_identity_and_compatibility(self):
+        path = self.root / "previous.json"
+        meta = {"build_num": "69", "model": "test"}
+        previous = self.card()
+        previous["run"]["build_num"] = "68"
+        path.write_text(json.dumps(previous))
+        for requested, mode in [("", "last_success"), (" 68 ", "specified")]:
+            old, info = build_report.load_baseline(path, requested, meta)
+            self.assertEqual(old["run"]["build_num"], "68")
+            self.assertEqual((info["mode"], info["used_build"]), (mode, "68"))
+        for requested, reason in [("67", "不一致"), ("69", "自身"), ("oops", "正整数")]:
+            old, info = build_report.load_baseline(path, requested, meta)
+            self.assertIsNone(old)
+            self.assertIn(reason, info["reason"])
+        old, info = build_report.load_baseline(path, "68", dict(meta, model="different"))
+        self.assertIsNone(old)
+        self.assertIn("模型", info["reason"])
+        self.assertIn("#68", build_report.baseline_text(info))
+        path.write_text("{")
+        self.assertIn("读取失败", build_report.load_baseline(path, "", meta)[1]["reason"])
+        path.unlink()
+        for requested, source in [("", "最近成功构建"), ("68", "指定构建")]:
+            old, info = build_report.load_baseline(path, requested, meta)
+            self.assertIsNone(old)
+            self.assertIn(source, info["reason"])
+
     def test_each_benchmark_has_one_vote_including_regressions(self):
         self.tools(False)
         baseline = self.card()
@@ -58,7 +84,7 @@ class ReportTests(unittest.TestCase):
         self.assertIn(("case-6", "doc"), changes["new_fail"])
         # Charts also need to work in a build viewer with scripting disabled.
         rendered = build_report.render_html(result)
-        self.assertEqual(re.search(r"<h2[^>]*>(.*?)</h2>", rendered).group(1), "能力总览")
+        self.assertEqual(re.search(r"<h2[^>]*>(.*?)</h2>", rendered).group(1), "报告结论")
         self.assertNotIn('<h2>评测结论</h2>', rendered)
         self.assertNotIn('id="conclusion"', rendered)
         self.assertNotIn("此评测缺少可配对的逐用例通过判定", rendered)
@@ -140,6 +166,23 @@ class ReportTests(unittest.TestCase):
         self.assertIn("部分用例缺少验收判定", html)
         self.assertIn("deck seed 1</td><td>通过</td><td>达到工具调用上限", html)
 
+    def test_native_scores_and_failed_case_evidence(self):
+        self.archive("summary-qmsum-final", {"cases": 1, "summary": {
+            "count": 1, "avg_f1": .25, "avg_rouge_1": .25, "avg_rouge_2": 0, "avg_rouge_l": .19}})
+        self.archive("tau-final", {
+            "coverage_ok": True, "simulations": 2, "avg_reward": 0, "valid_simulations": 1, "pass_hat_1": 0,
+            "case_outcomes": {"tau-retail.pass_hat_1": [["task-a", "trial 0", False], ["task-b", "trial 1", None]]},
+            "failure_details": {"tau-retail.pass_hat_1": [
+                {"id": "task-a", "variant": "trial 0", "reason": "missing <order>"},
+                {"id": "task-b", "variant": "trial 1", "reason": "execution failed"}]}})
+        card = self.card()
+        sheet = build_report.score_table(card, build_report.bench_lookup(card), build_report.metric_lookup(card), "框架机制")
+        self.assertIn("摘要模式 · ROUGE-2</span><span class=\"pair-val\">0.000", sheet)
+        self.assertNotIn("空回答率", sheet)
+        failures = build_report.failed_case_section(card, build_report.bench_lookup(card)["tau-retail"])
+        self.assertIn("missing &lt;order&gt;", failures)
+        self.assertNotIn("task-b", failures)
+
     def test_first_build_and_missing_archive(self):
         self.tools(True)
         current = self.card()
@@ -148,7 +191,8 @@ class ReportTests(unittest.TestCase):
         first = build_report.render_html(current)
         self.assertIn("ToolSearch", first)
         self.assertIn("QMSum", first)
-        self.assertIn("本次主指标", first)
+        self.assertIn("评测成绩", first)
+        self.assertIn("本次没有可用于对比的基线", first)
         self.assertRegex(first, r'class="delta-reading[^"]*"[^>]*>[^<]*75\.0%')
         (self.root / "go-benchmarks-report.zip").unlink()
         missing = self.card(current)
@@ -202,7 +246,9 @@ class ReportTests(unittest.TestCase):
         self.assertEqual((metric["prev"], metric["value"], metric["delta"]), (.70, .90, None))
         rendered = build_report.render_html(current)
         self.assertIn("RGB 中文 · 基线 70.0 · 本次 90.0", rendered)
-        self.assertRegex(rendered, r'href="#bench-knowledge-zh" data-bench>[^<]+</a>(?:(?!</tr>).)*?>\+20\.00</td></tr>')
+        self.assertIn('class="score-values"', rendered)
+        summary = build_report.conclusion_section(current)
+        self.assertNotIn("RGB 中文", summary)
         detail = rendered.split('<article id="bench-knowledge-zh"', 1)[1].split("</article>", 1)[0]
         self.assertIn('<td class="up">+0.200</td>', detail)
         self.assertNotIn("覆盖不同", rendered)
