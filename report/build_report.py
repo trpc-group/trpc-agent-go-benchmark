@@ -366,6 +366,13 @@ def collect_skillcraft(c):
     c.bench("skillcraft", "SkillCraft", "skill_evolution", coverage_status(d.get("coverage_ok")), n=n,
             coverage="%s/%s 题" % (n, d.get("expected_tasks")))
 
+    if d.get("arm_counts"):
+        bench = c.benchmarks[-1]
+        bench["arm_counts"] = d["arm_counts"]
+        bench["case_diagnostics"] = d.get("case_diagnostics", {})
+        if any(count["ungraded_tasks"] for count in d["arm_counts"].values()):
+            bench["issues"].append("部分用例缺少验收判定")
+
 
 def collect_gaia(c):
     d = c.load("gaia", "gaia/report.json")
@@ -790,6 +797,28 @@ def agent_case_details(card):
     return details
 
 
+def skillcraft_tables(card, bench):
+    counts = bench.get("arm_counts") or {}
+    if not counts:
+        return
+    summary, cases = [], []
+    execution = {"tool_iteration_limit": "达到工具调用上限", "timeout": "执行超时", "agent_error": "Agent 执行异常"}
+    for arm, label in (("baseline", "基线组"), ("evolution", "进化组")):
+        totals = counts[arm]
+        summary.append((label, totals["passed_tasks"], totals["graded_tasks"], totals["ungraded_tasks"],
+                        totals["agent_error_count"], totals["eval_error_count"], totals["clean_graded_tasks"]))
+        diagnostics = {(d["task"], d["variant"]): d for d in bench["case_diagnostics"].get(arm, [])}
+        verdicts = index_case_rows(card["case_outcomes"].get("skillcraft." + arm + "_pass", []))
+        for (task, variant), passed in sorted(verdicts.items(), key=lambda row: (row[0] not in diagnostics, row[0])):
+            detail = diagnostics.get((task, variant), {})
+            verdict = {True: "通过", False: "未通过", None: "未评分"}[passed]
+            cases.append((label, (task + " " + variant).strip(), verdict,
+                          execution.get(detail.get("execution_issue"), "正常"),
+                          "评分器异常" if detail.get("eval_error") else ("缺少判定" if passed is None else "正常")))
+    yield "验收与执行汇总", ("分组", "验收通过", "已评分", "未评分", "Agent 执行异常", "评分器异常", "无异常且已评分"), summary
+    yield "逐题验收与执行明细", ("分组", "用例", "产物验收", "Agent 执行", "评分器"), cases
+
+
 def metric_value(m, previous=False):
     value = m["prev" if previous else "value"]
     if value is None:
@@ -1005,6 +1034,8 @@ def bench_link(bid, text):
 
 
 def status_badge(bench):
+    if bench["status"] == "ok" and bench.get("arm_counts"):
+        return '<span class="st ok">运行完整</span>'
     return '<span class="st %s">%s</span>' % (esc(bench["status"]), esc(STATUS_TEXT[bench["status"]]))
 
 
@@ -1195,6 +1226,17 @@ def benchmark_detail(card, row, bench, metrics):
             for fields in agent:
                 p.append("<tr>" + "".join("<td>%s</td>" % esc(item) for item in fields) + "</tr>")
             p.append('</tbody></table></div>')
+    if bench["id"] == "skillcraft":
+        for title, headings, rows in skillcraft_tables(card, bench):
+            folded = title == "逐题验收与执行明细"
+            p.append("<details><summary>%s</summary>" % title if folded else "<h4>%s</h4>" % title)
+            p.append('<div class="scroll"><table><thead><tr>' + "".join("<th>%s</th>" % h for h in headings)
+                     + '</tr></thead><tbody>')
+            for fields in rows:
+                p.append("<tr>" + "".join("<td>%s</td>" % esc(v) for v in fields) + "</tr>")
+            p.append("</tbody></table></div>")
+            if folded:
+                p.append("</details>")
     groups = [(key, group) for key, group in card["case_comparison"]["groups"].items()
               if key.split(".")[0] == bench["id"]]
     if groups:
@@ -1377,6 +1419,11 @@ def render_markdown(card):
         for fields in cases:
             cells = [esc(item).replace("|", "&#124;").replace("\n", " ") for item in fields]
             lines.append("| " + " | ".join(cells) + " |")
+    for title, headings, rows in skillcraft_tables(card, bench_lookup(card).get("skillcraft", {})):
+        lines += ["", "## SkillCraft " + title, "", "| " + " | ".join(headings) + " |",
+                  "|" + "---|" * len(headings)]
+        for fields in rows:
+            lines.append("| " + " | ".join(esc(v).replace("|", "&#124;").replace("\n", " ") for v in fields) + " |")
     return "\n".join(lines) + "\n"
 
 

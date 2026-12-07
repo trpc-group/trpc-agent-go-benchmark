@@ -93,6 +93,28 @@ class ReportTests(unittest.TestCase):
         self.assertIn("| 组合 | deck | 执行异常 | 执行异常 | workspace unavailable |", md)
         self.assertIn("| 文档 | deck | 通过 | — | — |", md)
 
+    def test_skillcraft_grading_and_run_diagnostics_are_independent(self):
+        counts = dict(passed_tasks=1, graded_tasks=2, ungraded_tasks=1, clean_graded_tasks=1,
+                      agent_error_count=1, eval_error_count=1)
+        rows = [["deck", "seed 1", True], ["deck", "seed 2", False], ["weather", "", None]]
+        diagnostics = [{"task": "deck", "variant": "seed 1", "execution_issue": "tool_iteration_limit",
+                        "eval_error": False},
+                       {"task": "weather", "variant": "", "execution_issue": "", "eval_error": True}]
+        self.archive("skillcraft-final", {
+            "coverage_ok": True, "baseline_tasks": 3, "evolution_tasks": 3, "expected_tasks": 3,
+            "arm_counts": dict(baseline=counts, evolution=counts),
+            "case_diagnostics": dict(baseline=diagnostics, evolution=diagnostics),
+            "case_outcomes": {"skillcraft.baseline_pass": rows, "skillcraft.evolution_pass": rows},
+        })
+        card = self.card()
+        md = build_report.render_markdown(card)
+        self.assertIn("| 基线组 | deck seed 1 | 通过 | 达到工具调用上限 | 正常 |", md)
+        self.assertIn("| 进化组 | deck seed 2 | 未通过 | 正常 | 正常 |", md)
+        self.assertIn("| 基线组 | weather | 未评分 | 正常 | 评分器异常 |", md)
+        html = build_report.render_html(card)
+        self.assertIn("部分用例缺少验收判定", html)
+        self.assertIn("deck seed 1</td><td>通过</td><td>达到工具调用上限", html)
+
     def test_first_build_and_missing_archive(self):
         self.tools(True)
         current = self.card()
