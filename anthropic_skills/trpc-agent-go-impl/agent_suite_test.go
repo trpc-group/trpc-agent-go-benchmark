@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -233,4 +234,38 @@ func TestFailureReasonOmitsDebugPayload(t *testing.T) {
 	require.Error(t, err)
 	var mismatch *caseMismatch
 	require.False(t, errors.As(err, &mismatch))
+}
+
+func TestAgentCaseArtifactRedactsCredentials(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "fake-shared-key")
+	t.Setenv("MODEL_GATEWAY_ROUTING_KEY", "fake-shared-key-routing")
+	t.Setenv("OPENAI_EMBEDDING_API_KEY", "fake-embedding-key")
+	tests := []struct{ message, want string }{
+		{"pdf: HTTP 401 for fake-shared-key-routing and fake-shared-key", "pdf: HTTP 401 for [redacted] and [redacted]"},
+		{"embedding failed with fake-embedding-key", "embedding failed with [redacted]"},
+		{"pdf: HTTP 403 Authorization: Bearer fake-header-secret", "pdf: HTTP 403 Authorization: [redacted]"},
+		{"proxy failed: proxy-authorization: Basic fake-basic", "proxy failed: proxy-authorization: [redacted]"},
+		{`HTTP 401 headers={"x-API-key":"fake-json-key"}`, `HTTP 401 headers={"x-API-key": [redacted]`},
+		{"tool failed: map[X-Smg-Routing-Key:[fake-first fake-second]]", "tool failed: map[X-Smg-Routing-Key: [redacted]"},
+		{"missing skill execution pdf", "missing skill execution pdf"},
+		{strings.Repeat("a", 235) + "fake-shared-key-routing", strings.Repeat("a", 235) + "[red…"},
+	}
+	var cases []agentCase
+	for i, tc := range tests {
+		err := errors.New(tc.message)
+		cases = append(cases, agentCase{"doc", fmt.Sprint(i), func() error { return err }})
+	}
+	root := t.TempDir()
+	require.Error(t, runAgentCases(cases, root, false))
+	data, err := os.ReadFile(filepath.Join(root, "agent-cases.json"))
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "fake-")
+	var rows []agentCaseResult
+	require.NoError(t, json.Unmarshal(data, &rows))
+	require.Len(t, rows, len(tests))
+	for i, row := range rows {
+		require.Equal(t, tests[i].want, row.Reason)
+		require.Equal(t, "execution_error", row.FailureType)
+		require.Nil(t, row.Passed)
+	}
 }

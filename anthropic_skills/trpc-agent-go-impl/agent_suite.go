@@ -18,6 +18,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -492,13 +493,32 @@ func runAgentCases(cases []agentCase, workRoot string, progress bool) error {
 	return nil
 }
 
-// Keep verbose model responses and multiline tool output in the job log.
+// Header dumps can contain quoted values, lists, and multi-part credentials.
+// Drop the rest of the line once a credential header starts.
+var credentialHeader = regexp.MustCompile(`(?i)\b(?:proxy-authorization|authorization|(?:[a-z0-9]+[-_])*(?:api[-_]key|routing[-_]key|auth[-_]token))(?:\\?["'])?[ \t]*[:=]`)
+
 func shortFailureReason(err error) string {
-	line, _, _ := strings.Cut(err.Error(), "\n")
+	message := err.Error()
+	var secrets []string
+	for _, name := range []string{
+		"OPENAI_API_KEY", "MODEL_GATEWAY_ROUTING_KEY", "SMG_ROUTING_KEY",
+		"OPENAI_EMBEDDING_API_KEY", "EMBEDDING_API_KEY", "EMBEDDING_SMG_ROUTING_KEY",
+		"EVAL_API_KEY", "ANTHROPIC_API_KEY",
+	} {
+		if secret := os.Getenv(name); secret != "" {
+			secrets = append(secrets, secret)
+		}
+	}
+	// A gateway key may share a prefix with another configured key.
+	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+	for _, secret := range secrets {
+		message = strings.ReplaceAll(message, secret, "[redacted]")
+	}
+	line, _, _ := strings.Cut(message, "\n")
 	line, _, _ = strings.Cut(line, " tool_calls=")
 	line, _, _ = strings.Cut(line, " answer=")
-	if key := os.Getenv("OPENAI_API_KEY"); key != "" {
-		line = strings.ReplaceAll(line, key, "[redacted]")
+	if header := credentialHeader.FindStringIndex(line); header != nil {
+		line = line[:header[1]] + " [redacted]"
 	}
 	chars := []rune(strings.TrimSpace(line))
 	if len(chars) > 240 {
