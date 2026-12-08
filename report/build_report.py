@@ -755,6 +755,8 @@ def build_scorecard(results_dir, previous, meta, threshold):
         bench = by_bench[m["bench"]]
         m["capability"] = bench["capability"]
         m["prev"] = prev
+        if m["kind"] == "score" and prev is not None and previous.get("schema") == 2:
+            m["prev_scale"] = old.get("scale", m["scale"])
         m["prev_n"] = old.get("n")
         if m["id"].endswith(".avg_reward"):
             m["prev_n"] = prev_benches.get(m["bench"], {}).get("valid_simulations")
@@ -1211,9 +1213,16 @@ def status_badge(bench):
 
 def primary_score(bench, metrics, field):
     primary = [metrics.get(mid, {}) for mid in bench["metrics"]]
-    if not primary or any(m.get(field) is None for m in primary):
+    if not primary:
         return None
-    return sum(100 * m[field] / m["scale"] for m in primary) / len(primary)
+    points = []
+    for metric in primary:
+        value = metric.get(field)
+        scale = metric.get("prev_scale", metric.get("scale")) if field == "prev" else metric.get("scale")
+        if not isinstance(value, (int, float)) or not isinstance(scale, (int, float)) or scale <= 0:
+            return None
+        points.append(100 * value / scale)
+    return sum(points) / len(points)
 
 
 def dimension_score(rows, metrics, field):
@@ -1485,11 +1494,16 @@ def conclusion_section(card):
 
     dims = card["dimensions"]
     benches = card["benchmarks"]
-    scored = {m["bench"] for m in card["metrics"] if m.get("value") is not None and m["kind"] in ("score", "state")}
-    if len(scored) == len(benches):
+    scored = {m["bench"] for m in card["metrics"] if m["kind"] == "score" and m["value"] is not None}
+    for series, rows in card["case_outcomes"].items():
+        if any(verdict is not None for verdict in index_case_rows(rows).values()):
+            scored.add(series.split(".")[0])
+    unscored = [esc(b["label"]) for b in benches if b["id"] not in scored]
+    if not unscored:
         scope = "在 %d 个能力维度的 %d 项评测中均有结果" % (len(dims), len(benches))
     else:
-        scope = "有 %d/%d 项评测取得成绩" % (len(scored), len(benches))
+        scope = "有 %d/%d 项评测取得成绩，未取得成绩的评测为 %s" % (
+            len(benches) - len(unscored), len(benches), "、".join(unscored))
     parts = ['<section class="card report-conclusion"><h2>报告结论</h2><p>本次 %s %s。</p>' %
              (run_name(card["run"]), scope)]
     prior = card.get("previous_run")
@@ -1572,7 +1586,11 @@ def overview_section(card, benches, metrics):
         if has_baseline:
             previous = dimension_score(rows, metrics, "prev")
             value += '<small>基线 %s</small>' % ("—" if previous is None else "%.2f" % previous)
-            if current is not None and previous is not None:
+            incompatible = any(metrics.get(mid, {}).get("comparison_reason") in ("数据版本不同或未知", "指标口径不同")
+                               for row in rows for mid in row["metrics"])
+            if incompatible:
+                value += "<small>数据版本或评分口径不一致，本次不计算分差</small>"
+            elif current is not None and previous is not None:
                 reading = signed_points(current - previous, 2)
                 value += '<small>实测分差 <b class="%s">%s</b></small>' % (change_color(reading), reading)
         else:

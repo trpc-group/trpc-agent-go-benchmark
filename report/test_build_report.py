@@ -43,6 +43,46 @@ class ReportTests(unittest.TestCase):
     def dimension(self, card, dim):
         return next(d for d in card["dimensions"] if d["id"] == dim)
 
+    def capability_card(self, card, dim):
+        html = build_report.render_html(card)
+        return html.split('<a class="cap" href="#cap-%s">' % dim, 1)[1].split('</a>', 1)[0]
+
+    def test_conclusion_counts_scores_and_case_verdicts_only(self):
+        for state, outcomes, expected in [
+            ("missing", [], 0), ("completed", [], 0), ("error", [None], 0),
+            ("completed", [False] * 25, 1), ("error", [None, False], 1),
+        ]:
+            with self.subTest(state=state, outcomes=outcomes):
+                self.archive("go-benchmarks-report", {
+                    "benchmarks": {"anthropic_skills": {"tool_suite": "missing", "agent_execution": state}},
+                    "case_outcomes": {"anthropic_skills.agent_suite": [
+                        [str(i), "doc", verdict] for i, verdict in enumerate(outcomes)]}})
+                card = self.card()
+                conclusion = build_report.conclusion_section(card)
+                self.assertIn("有 %d/14 项评测取得成绩" % expected, conclusion)
+                self.assertEqual("Anthropic Skills" in conclusion, expected == 0)
+                if len(outcomes) == 25:
+                    self.assertEqual(build_report.metric_lookup(card)["anthropic_skills.agent_pass_rate"]["value"], 0)
+
+    def test_dimension_card_shows_scores_without_delta_on_revision_or_scale_change(self):
+        def gaia(accuracy, revision, baseline=None):
+            with zipfile.ZipFile(str(self.root / "gaia.zip"), "w") as z:
+                z.writestr("gaia/report.json", json.dumps({"total": 4, "accuracy": accuracy}))
+            return build_report.build_scorecard(self.root, baseline, {"gaia_commit": revision}, 2)
+
+        baseline = gaia(50, "revision-a")
+        for revision in ("revision-b", "revision-a"):
+            with self.subTest(revision=revision):
+                if revision == "revision-a":
+                    build_report.metric_lookup(baseline)["gaia.accuracy"].update(value=.5, scale=1)
+                card = gaia(75, revision, baseline)
+                overview = self.capability_card(card, "reasoning")
+                self.assertIn("本次</small> 75.00", overview)
+                self.assertIn("基线 50.00", overview)
+                self.assertIn("数据版本或评分口径不一致，本次不计算分差", overview)
+                self.assertNotIn("实测分差", overview)
+                self.assertIsNone(self.dimension(card, "reasoning")["delta"])
+
     def test_explicit_baseline_identity_and_compatibility(self):
         path = self.root / "previous.json"
         meta = {"build_num": "69", "model": "test"}
@@ -310,6 +350,9 @@ class ReportTests(unittest.TestCase):
         self.assertEqual((metric["prev"], metric["value"], metric["delta"]), (.70, .90, None))
         rendered = build_report.render_html(current)
         self.assertIn("RGB 中文 · 基线 70.0 · 本次 90.0", rendered)
+        overview = self.capability_card(current, "rag")
+        self.assertIn("实测分差", overview)
+        self.assertIn("+11.00", overview)
         self.assertIn('class="score-values"', rendered)
         summary = build_report.conclusion_section(current)
         self.assertNotIn("RGB 中文", summary)
