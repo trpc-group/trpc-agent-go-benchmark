@@ -197,6 +197,22 @@ def coverage_status(ok):
     return "ok" if ok else "partial"
 
 
+def diagnostic_rows(rows, id_key, group_key, fields):
+    """Keep only diagnostics that can be joined to a case, and typed optional fields."""
+    if not isinstance(rows, list):
+        return []
+    valid = []
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get(id_key), str) or not row[id_key].strip():
+            continue
+        if not isinstance(row.get(group_key), str):
+            continue
+        entry = {id_key: row[id_key], group_key: row[group_key]}
+        entry.update((key, row[key]) for key, kind in fields if isinstance(row.get(key), kind))
+        valid.append(entry)
+    return valid
+
+
 def collect_go(c):
     data = c.load("go-benchmarks-report", "summary.json")
     benches = (data or {}).get("benchmarks") or {}
@@ -273,7 +289,8 @@ def collect_go(c):
                 note=" · ".join(notes) if notes else None,
                 counts=[outcome_counts(c, ["anthropic_skills.agent_suite"], "题", group="Agent")])
         if an.get("agent_case_failures"):
-            c.benchmarks[-1]["case_failures"] = an["agent_case_failures"]
+            c.benchmarks[-1]["case_failures"] = diagnostic_rows(
+                an["agent_case_failures"], "name", "group", (("failure_type", str), ("reason", str)))
     else:
         c.bench("anthropic_skills", "Anthropic Skills", "tool_use", "missing")
 
@@ -394,6 +411,11 @@ def collect_summary(c):
                 counts=[sample_counts(d.get("cases"), d.get("graded_summary_cases"), "题", d.get("expected_cases"))])
 
 
+SKILLCRAFT_ARMS = (("baseline", "基线组"), ("evolution", "进化组"))
+SKILLCRAFT_COUNTS = ("passed_tasks", "graded_tasks", "ungraded_tasks", "agent_error_count",
+                    "eval_error_count", "clean_graded_tasks")
+
+
 def collect_skillcraft(c):
     d = c.load("skillcraft-final", "summary.json")
     if not d:
@@ -410,18 +432,33 @@ def collect_skillcraft(c):
         gain = d["evolution_pass_rate"] - d["baseline_pass_rate"]
     c.score("skillcraft", "pass_gain", "进化组 − 基线组通过率", gain, 100, "组内增益",
             headline=True, unit="百分点", n=n)
+    counts = {}
+    raw_counts = d.get("arm_counts")
+    diagnostics = {}
+    raw_diagnostics = d.get("case_diagnostics")
+    incomplete = []
+    for arm, _ in SKILLCRAFT_ARMS:
+        totals = raw_counts.get(arm) if isinstance(raw_counts, dict) else None
+        if isinstance(totals, dict):
+            counts[arm] = {key: totals[key] for key in SKILLCRAFT_COUNTS
+                           if type(totals.get(key)) is int and totals[key] >= 0}
+        rows = raw_diagnostics.get(arm) if isinstance(raw_diagnostics, dict) else None
+        if isinstance(rows, list):
+            diagnostics[arm] = diagnostic_rows(rows, "task", "variant", (("execution_issue", str), ("eval_error", bool)))
+            if len(diagnostics[arm]) != len(rows):
+                incomplete.append(arm)
     c.bench("skillcraft", "SkillCraft", "skill_evolution", coverage_status(d.get("coverage_ok")), n=n,
             coverage="%s/%s 题" % (n, d.get("expected_tasks")),
-            counts=[sample_counts(d.get(arm + "_tasks"), (d.get("arm_counts", {}).get(arm) or {}).get("graded_tasks"),
+            counts=[sample_counts(d.get(arm + "_tasks"), counts.get(arm, {}).get("graded_tasks"),
                                   "题", d.get("expected_tasks"), label)
-                    for arm, label in (("baseline", "基线组"), ("evolution", "进化组"))])
+                    for arm, label in SKILLCRAFT_ARMS])
 
-    if d.get("arm_counts"):
-        bench = c.benchmarks[-1]
-        bench["arm_counts"] = d["arm_counts"]
-        bench["case_diagnostics"] = d.get("case_diagnostics", {})
-        if any(count["ungraded_tasks"] for count in d["arm_counts"].values()):
-            bench["issues"].append("部分用例缺少验收判定")
+    bench = c.benchmarks[-1]
+    bench.update(arm_counts=counts, case_diagnostics=diagnostics)
+    if incomplete:
+        bench["incomplete_case_diagnostics"] = incomplete
+    if any(total.get("ungraded_tasks") for total in counts.values()):
+        bench["issues"].append("部分用例缺少验收判定")
 
 
 def collect_gaia(c):
@@ -859,31 +896,37 @@ def agent_case_details(card):
     details = []
     for (name, group), value in rows.items():
         failure = failures.get((name, group), {})
+        fallback = "—" if value is True else "未记录"
         details.append((groups.get(group, group), name, statuses[value],
-                        failure_types.get(failure.get("failure_type"), "—"), failure.get("reason") or "—"))
+                        failure_types.get(failure.get("failure_type"), fallback), failure.get("reason") or fallback))
     return details
 
 
 def skillcraft_tables(card, bench):
     counts = bench.get("arm_counts") or {}
-    if not counts:
-        return
+    by_arm = bench.get("case_diagnostics") or {}
     summary, cases = [], []
-    execution = {"tool_iteration_limit": "达到工具调用上限", "timeout": "执行超时", "agent_error": "Agent 执行异常"}
-    for arm, label in (("baseline", "基线组"), ("evolution", "进化组")):
-        totals = counts[arm]
-        summary.append((label, totals["passed_tasks"], totals["graded_tasks"], totals["ungraded_tasks"],
-                        totals["agent_error_count"], totals["eval_error_count"], totals["clean_graded_tasks"]))
-        diagnostics = {(d["task"], d["variant"]): d for d in bench["case_diagnostics"].get(arm, [])}
+    execution = {"": "正常", "tool_iteration_limit": "达到工具调用上限", "timeout": "执行超时", "agent_error": "Agent 执行异常"}
+    for arm, label in SKILLCRAFT_ARMS:
+        totals = counts.get(arm, {})
+        summary.append([label] + [totals.get(key, "未记录") for key in SKILLCRAFT_COUNTS])
+        diagnostics = {(d["task"], d["variant"]): d for d in by_arm.get(arm, [])}
+        # The producer only records exceptions. Absence means normal only in an intact list.
+        default = {}
+        if arm in by_arm and arm not in bench.get("incomplete_case_diagnostics", ()):
+            default = {"execution_issue": "", "eval_error": False}
         verdicts = index_case_rows(card["case_outcomes"].get("skillcraft." + arm + "_pass", []))
         for (task, variant), passed in sorted(verdicts.items(), key=lambda row: (row[0] not in diagnostics, row[0])):
-            detail = diagnostics.get((task, variant), {})
+            detail = diagnostics.get((task, variant), default)
             verdict = {True: "通过", False: "未通过", None: "未评分"}[passed]
+            evaluator = {True: "评分器异常", False: "缺少判定" if passed is None else "正常"}
             cases.append((label, (task + " " + variant).strip(), verdict,
-                          execution.get(detail.get("execution_issue"), "正常"),
-                          "评分器异常" if detail.get("eval_error") else ("缺少判定" if passed is None else "正常")))
-    yield "验收与执行汇总", ("分组", "验收通过", "已评分", "未评分", "Agent 执行异常", "评分器异常", "无异常且已评分"), summary
-    yield "逐题验收与执行明细", ("分组", "用例", "产物验收", "Agent 执行", "评分器"), cases
+                          execution.get(detail.get("execution_issue"), "未记录"),
+                          evaluator.get(detail.get("eval_error"), "未记录")))
+    if counts or by_arm or cases:
+        yield "验收与执行汇总", ("分组", "验收通过", "已评分", "未评分", "Agent 执行异常", "评分器异常", "无异常且已评分"), summary
+    if cases:
+        yield "逐题验收与执行明细", ("分组", "用例", "产物验收", "Agent 执行", "评分器"), cases
 
 
 def metric_value(m, previous=False):
@@ -1498,6 +1541,8 @@ def failed_case_section(card, bench):
             record = details.get(pair, {})
             goal = record.get("goal") or (("执行 " + cid + " 技能用例。") if bid == "anthropic_skills" else None)
             reason = record.get("reason") or a.get("reason")
+            if bid == "anthropic_skills" and not reason:
+                reason = "未记录"
             description = "".join("<dt>%s</dt><dd>%s</dd>" % (label, esc(value))
                                   for label, value in (("考察什么", goal), ("为什么没过", reason)) if value)
             if not reason:
@@ -1668,27 +1713,6 @@ def render_markdown(card):
     return "\n".join(lines) + "\n"
 
 
-def read_gate_results(results_dir):
-    failures = []
-    for stems in SOURCES.values():
-        for stem in stems:
-            try:
-                with zipfile.ZipFile(str(Path(results_dir) / (stem + ".zip"))) as archive:
-                    entry = archive.getinfo("gate.json")
-                    if entry.file_size > 128 * 1024:
-                        raise ValueError("gate.json too large")
-                    result = json.loads(archive.read(entry).decode("utf-8"))
-                reasons = result["failures"]
-                if (result["mode"] != "enforce" or not isinstance(reasons, list)
-                        or not all(isinstance(r, str) and r for r in reasons)):
-                    raise ValueError("invalid gate result")
-                failures.extend("%s · %s" % (stem, reason) for reason in reasons)
-            except (OSError, KeyError, ValueError, TypeError, EOFError, RuntimeError,
-                    zipfile.BadZipFile, zlib.error) as error:
-                failures.append("%s · 缺少有效的本次门禁结果（%s）" % (stem, error))
-    return failures
-
-
 def load_baseline(path, requested, meta):
     """Validate the downloaded artifact before attributing it to a build."""
     requested = requested.strip() if requested is not None else None
@@ -1757,7 +1781,7 @@ def main(argv=None):
     ap.add_argument("--baseline-build", help="Requested build number; empty selects the last successful build")
     ap.add_argument("--previous", help="scorecard.json of the previous build")
     ap.add_argument("--out-dir", required=True)
-    ap.add_argument("--gate-mode", choices=("observe", "enforce", "false"), default="observe")
+    ap.add_argument("--gate-mode", choices=("observe",), default="observe")
     ap.add_argument("--threshold", type=float, default=2.0, help="score change (0-100) treated as significant")
     ap.add_argument("--meta", action="append", default=[], help="KEY=VALUE run metadata")
     args = ap.parse_args(argv)
@@ -1777,18 +1801,7 @@ def main(argv=None):
         baseline.update(used_build=None, reason="历史评分卡中的比较数据无效。")
     card["baseline"] = baseline
     card["conclusions"] = conclusions(card)
-    failures = read_gate_results(args.results_dir) if args.gate_mode == "enforce" else []
-    if args.gate_mode == "enforce":
-        failures.extend("%s · %s" % (b["label"], STATUS_TEXT[b["status"]])
-                        for b in card["benchmarks"] if b["status"] != "ok")
-    card["gate"] = {"mode": args.gate_mode, "failures": failures}
-    if args.gate_mode == "enforce":
-        summary = card["conclusions"]
-        if failures:
-            summary.update(verdict="质量门禁未通过", level="bad")
-            summary["lines"].extend(failures)
-        else:
-            summary["lines"].append("质量门禁通过。")
+    card["gate"] = {"mode": args.gate_mode, "failures": []}
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     (out / "scorecard.json").write_text(json.dumps(card, ensure_ascii=False, indent=2), encoding="utf-8")

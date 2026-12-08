@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import re
 import tempfile
@@ -165,6 +167,68 @@ class ReportTests(unittest.TestCase):
         html = build_report.render_html(card)
         self.assertIn("部分用例缺少验收判定", html)
         self.assertIn("deck seed 1</td><td>通过</td><td>达到工具调用上限", html)
+
+    def test_report_survives_malformed_case_diagnostics(self):
+        self.archive("go-benchmarks-report", {
+            "benchmarks": {"anthropic_skills": {
+                "tool_suite": "passed", "agent_execution": "completed", "agent_suite": "failed",
+                "agent_case_failures": [
+                    {"name": "pdf", "reason": "unmatched reason"}, None,
+                    {"name": "deck", "group": "doc", "reason": "missing slide"},
+                    {"name": "pdf", "group": "doc", "failure_type": [], "reason": {}},
+                ]}},
+            "case_outcomes": {"anthropic_skills.agent_suite": [
+                ["pdf", "doc", False], ["deck", "doc", False], ["sheet", "doc", True]]},
+        })
+        self.archive("skillcraft-final", {
+            "coverage_ok": True, "expected_tasks": 2, "baseline_tasks": 2, "evolution_tasks": 2,
+            "baseline_pass_rate": 50, "evolution_pass_rate": 100,
+            "arm_counts": {"baseline": {"graded_tasks": 2, "agent_error_count": False}},
+            "case_diagnostics": {
+                "baseline": [{"task": "deck", "variant": "", "execution_issue": "timeout", "eval_error": []},
+                             {"task": "sheet"}],
+                "evolution": "invalid"},
+            "case_outcomes": {"skillcraft.baseline_pass": [["deck", "", False], ["sheet", "", True]],
+                              "skillcraft.evolution_pass": [["deck", "", True], ["sheet", "", True]]},
+        })
+        self.archive("tau-final", {"coverage_ok": True, "simulations": 4, "valid_simulations": 4, "avg_reward": .75})
+        out = self.root / "out"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(build_report.main(["--results-dir", str(self.root), "--out-dir", str(out)]), 0)
+        card = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
+        metrics = build_report.metric_lookup(card)
+        self.assertAlmostEqual(metrics["anthropic_skills.agent_pass_rate"]["value"], 100 / 3)
+        self.assertEqual(metrics["skillcraft.pass_gain"]["value"], 50)
+        self.assertEqual(metrics["tau-retail.avg_reward"]["value"], .75)
+        html = (out / "report.html").read_text(encoding="utf-8")
+        md = (out / "summary.md").read_text(encoding="utf-8")
+        for output in (html, md):
+            self.assertIn("missing slide", output)
+            self.assertNotIn("unmatched reason", output)
+            self.assertIn("执行超时", output)
+            self.assertIn("0.750", output)
+        self.assertIn("pdf</td><td>未通过</td><td>未记录</td><td>未记录", html)
+        self.assertIn("| 基线组 | 未记录 | 2 | 未记录 | 未记录 | 未记录 | 未记录 |", md)
+        self.assertIn("| 基线组 | deck | 未通过 | 执行超时 | 未记录 |", md)
+        self.assertIn("| 基线组 | sheet | 通过 | 未记录 | 未记录 |", md)
+        self.assertIn("| 进化组 | deck | 通过 | 未记录 | 未记录 |", md)
+
+    def test_wrong_diagnostic_container_types_preserve_scores(self):
+        self.archive("go-benchmarks-report", {
+            "benchmarks": {"anthropic_skills": {"tool_suite": "passed", "agent_execution": "completed",
+                                               "agent_suite": "failed", "agent_case_failures": "bad"}},
+            "case_outcomes": {"anthropic_skills.agent_suite": [["pdf", "doc", False]]},
+        })
+        for counts in (None, [], {"baseline": [2], "evolution": 1}):
+            with self.subTest(counts=counts):
+                self.archive("skillcraft-final", {
+                    "coverage_ok": True, "arm_counts": counts, "case_diagnostics": [],
+                    "evolution_pass_rate": 0, "case_outcomes": {"skillcraft.evolution_pass": [["slide", "", False]]}})
+                card = self.card()
+                self.assertEqual(build_report.metric_lookup(card)["skillcraft.evolution_pass"]["value"], 0)
+                md = build_report.render_markdown(card)
+                self.assertIn("| 文档 | pdf | 未通过 | 未记录 | 未记录 |", md)
+                self.assertIn("| 进化组 | slide | 未通过 | 未记录 | 未记录 |", md)
 
     def test_native_scores_and_failed_case_evidence(self):
         self.archive("summary-qmsum-final", {"cases": 1, "summary": {
