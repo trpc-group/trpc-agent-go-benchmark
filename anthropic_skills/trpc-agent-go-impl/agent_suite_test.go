@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
+	"trpc.group/trpc-go/trpc-agent-go/event"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 	"trpc.group/trpc-go/trpc-agent-go/runner"
 	skillrepo "trpc.group/trpc-go/trpc-agent-go/skill"
@@ -268,4 +269,44 @@ func TestAgentCaseArtifactRedactsCredentials(t *testing.T) {
 		require.Equal(t, "execution_error", row.FailureType)
 		require.Nil(t, row.Passed)
 	}
+}
+
+func TestAgentFailureLogsAndErrorsRedactCredentials(t *testing.T) {
+	const key = "fake-configured-key"
+	t.Setenv("MODEL_GATEWAY_ROUTING_KEY", key)
+	root := t.TempDir()
+	log, err := os.CreateTemp(root, "progress-*")
+	require.NoError(t, err)
+	stderr := os.Stderr
+	os.Stderr = log
+	t.Cleanup(func() { os.Stderr = stderr; _ = log.Close() })
+
+	// Both normal and debug progress may include live tool output.
+	for _, debug := range []bool{false, true} {
+		pr := newAgentPrinter(true, debug)
+		pr.event(&event.Event{Response: &model.Response{Error: &model.ResponseError{
+			Message: "HTTP 403 Authorization: Bearer fake-header\n fake-continuation",
+		}}})
+		pr.message(model.Message{Role: model.RoleTool, Content: `{"X-Api-Key":["fake-tool-value"]}`})
+		pr.printBlock("", "preview "+key, len("preview fake-configured"))
+	}
+
+	cause := errors.New("HTTP 401 " + key + " Authorization: Bearer fake-case-header")
+	for _, caseErr := range []error{cause, mismatchf("assertion: %w", cause)} {
+		err := runAgentCases([]agentCase{{"doc", "pdf", func() error { return caseErr }}}, root, true)
+		require.ErrorIs(t, err, cause)
+		var quality *suiteQualityFailure
+		require.Equal(t, caseErr != cause, errors.As(err, &quality))
+		require.Contains(t, err.Error(), "doc/pdf:")
+		require.Contains(t, err.Error(), "HTTP 401 [redacted] Authorization: [redacted]")
+		require.NotContains(t, err.Error(), "fake-")
+	}
+
+	data, err := os.ReadFile(log.Name())
+	require.NoError(t, err)
+	output := string(data)
+	require.NotContains(t, output, "fake-")
+	require.Contains(t, output, "event error: HTTP 403 Authorization: [redacted]")
+	require.Contains(t, output, "preview [redacted]")
+	require.Contains(t, output, "doc/pdf: HTTP 401 [redacted] Authorization: [redacted]")
 }

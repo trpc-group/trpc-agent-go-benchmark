@@ -16,6 +16,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -57,11 +59,54 @@ func freePort() (int, error) {
 	return addr.Port, nil
 }
 
+// Header dumps can contain quoted values, lists, and multi-part credentials.
+// A header value can span lines. Omit the remaining payload, including continuations.
+var credentialHeader = regexp.MustCompile(`(?i)\b(?:proxy-authorization|authorization|(?:[a-z0-9]+[-_])*(?:api[-_]key|routing[-_]key|auth[-_]token))(?:\\?["'])?[ \t]*[:=]`)
+
+func redactCredentials(message string) string {
+	var secrets []string
+	for _, name := range []string{
+		"OPENAI_API_KEY", "MODEL_GATEWAY_ROUTING_KEY", "SMG_ROUTING_KEY",
+		"OPENAI_EMBEDDING_API_KEY", "EMBEDDING_API_KEY", "EMBEDDING_SMG_ROUTING_KEY",
+		"EVAL_API_KEY", "ANTHROPIC_API_KEY",
+	} {
+		if secret := os.Getenv(name); secret != "" {
+			secrets = append(secrets, secret)
+		}
+	}
+	// A gateway key may share a prefix with another configured key.
+	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+	for _, secret := range secrets {
+		message = strings.ReplaceAll(message, secret, "[redacted]")
+	}
+	if header := credentialHeader.FindStringIndex(message); header != nil {
+		return message[:header[1]] + " [redacted]"
+	}
+	return message
+}
+
+// Keep the cause for errors.Is/As while exposing only safe text to callers.
+type redactedError struct {
+	cause error
+	text  string
+}
+
+func (e redactedError) Error() string { return e.text }
+func (e redactedError) Unwrap() error { return e.cause }
+
+func redactError(err error) error {
+	raw := err.Error()
+	if safe := redactCredentials(raw); safe != raw {
+		return redactedError{cause: err, text: safe}
+	}
+	return err
+}
+
 func progressf(enabled bool, format string, args ...any) {
 	if !enabled {
 		return
 	}
-	_, _ = fmt.Fprintf(os.Stderr, format+"\n", args...)
+	_, _ = fmt.Fprintln(os.Stderr, redactCredentials(fmt.Sprintf(format, args...)))
 }
 
 func printTextBlock(
@@ -74,7 +119,8 @@ func printTextBlock(
 	if !enabled {
 		return
 	}
-	text := strings.TrimSpace(content)
+	// Redact before JSON formatting or preview clipping can split a secret.
+	text := strings.TrimSpace(redactCredentials(content))
 	if text == "" {
 		return
 	}

@@ -18,7 +18,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -454,7 +453,7 @@ func runAgentCases(cases []agentCase, workRoot string, progress bool) error {
 		passed := err == nil
 		result := agentCaseResult{Group: c.group, Name: c.name, Passed: &passed}
 		if err != nil {
-			failure := fmt.Errorf("%s/%s: %w", c.group, c.name, err)
+			failure := redactError(fmt.Errorf("%s/%s: %w", c.group, c.name, err))
 			result.Reason = shortFailureReason(err)
 			var mismatch *caseMismatch
 			if errors.As(err, &mismatch) {
@@ -482,7 +481,7 @@ func runAgentCases(cases []agentCase, workRoot string, progress bool) error {
 		progressf(progress, "  %s %s/%s", status, result.Group, result.Name)
 	}
 	if err := writeAgentCaseResults(workRoot, results); err != nil {
-		executionErrors = append(executionErrors, fmt.Errorf("write agent case results: %w", err))
+		executionErrors = append(executionErrors, fmt.Errorf("write agent case results: %w", redactError(err)))
 	}
 	if len(executionErrors) > 0 {
 		return errors.Join(executionErrors...)
@@ -493,33 +492,11 @@ func runAgentCases(cases []agentCase, workRoot string, progress bool) error {
 	return nil
 }
 
-// Header dumps can contain quoted values, lists, and multi-part credentials.
-// Drop the rest of the line once a credential header starts.
-var credentialHeader = regexp.MustCompile(`(?i)\b(?:proxy-authorization|authorization|(?:[a-z0-9]+[-_])*(?:api[-_]key|routing[-_]key|auth[-_]token))(?:\\?["'])?[ \t]*[:=]`)
-
 func shortFailureReason(err error) string {
-	message := err.Error()
-	var secrets []string
-	for _, name := range []string{
-		"OPENAI_API_KEY", "MODEL_GATEWAY_ROUTING_KEY", "SMG_ROUTING_KEY",
-		"OPENAI_EMBEDDING_API_KEY", "EMBEDDING_API_KEY", "EMBEDDING_SMG_ROUTING_KEY",
-		"EVAL_API_KEY", "ANTHROPIC_API_KEY",
-	} {
-		if secret := os.Getenv(name); secret != "" {
-			secrets = append(secrets, secret)
-		}
-	}
-	// A gateway key may share a prefix with another configured key.
-	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
-	for _, secret := range secrets {
-		message = strings.ReplaceAll(message, secret, "[redacted]")
-	}
+	message := redactCredentials(err.Error())
 	line, _, _ := strings.Cut(message, "\n")
 	line, _, _ = strings.Cut(line, " tool_calls=")
 	line, _, _ = strings.Cut(line, " answer=")
-	if header := credentialHeader.FindStringIndex(line); header != nil {
-		line = line[:header[1]] + " [redacted]"
-	}
 	chars := []rune(strings.TrimSpace(line))
 	if len(chars) > 240 {
 		return string(chars[:239]) + "…"
