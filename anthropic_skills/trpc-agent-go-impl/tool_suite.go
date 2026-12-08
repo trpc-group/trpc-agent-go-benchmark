@@ -60,6 +60,17 @@ type skillRunResult struct {
 	OutputFiles []skillRunFile `json:"output_files"`
 }
 
+type workspaceExecArgs struct {
+	Command string `json:"command"`
+	Cwd     string `json:"cwd"`
+}
+
+type workspaceExecResult struct {
+	ExitCode int    `json:"exit_code"`
+	Output   string `json:"output"`
+	Status   string `json:"status"`
+}
+
 func runToolSuite(
 	repo skillrepo.Repository,
 	exec codeexecutor.CodeExecutor,
@@ -169,8 +180,15 @@ func runSkillInvariants(
 ) error {
 	outFile := fmt.Sprintf("%s/%s_ok.txt", outPrefix, skillName)
 	probe := probePath(repo, skillName)
+	sourceSkill := ""
+	if root, err := repo.Path(skillName); err == nil {
+		candidate := filepath.Join(root, skillDefinitionFile)
+		if _, err := os.Stat(candidate); err == nil {
+			sourceSkill = candidate
+		}
+	}
 
-	cmd := invariantsCommand(outFile, probe)
+	cmd := invariantsCommand(outFile, probe, sourceSkill)
 	out, err := runSkill(
 		ctx,
 		rt,
@@ -226,7 +244,7 @@ func probePath(repo skillrepo.Repository, skillName string) string {
 	return ""
 }
 
-func invariantsCommand(outFile string, probe string) string {
+func invariantsCommand(outFile string, probe string, sourceSkill string) string {
 	var sb strings.Builder
 	sb.WriteString("set -e; ")
 	sb.WriteString("test -L out; test -L work; test -L inputs; ")
@@ -244,12 +262,28 @@ func invariantsCommand(outFile string, probe string) string {
 	sb.WriteString(shellQuote(outFile))
 	sb.WriteString("; printf OK > ")
 	sb.WriteString(shellQuote(filepath.Join(venvDir, "bench.txt")))
-	sb.WriteString("; set +e; (echo no >> ")
-	sb.WriteString(skillDefinitionFile)
-	sb.WriteString(") 2>/dev/null; ")
-	sb.WriteString("code=$?; set -e; ")
-	sb.WriteString("if [ \"$code\" -eq 0 ]; then exit 1; fi; ")
-	sb.WriteString("printf OK")
+	if strings.TrimSpace(sourceSkill) != "" {
+		// skill_run used to stage a read-only tree, so writing SKILL.md had
+		// to fail. Newer frameworks stage a writable working copy instead.
+		// Accept both: when the write succeeds, the original skill file must
+		// remain unchanged.
+		sb.WriteString("; before=$(mktemp); cp ")
+		sb.WriteString(shellQuote(sourceSkill))
+		sb.WriteString(" \"$before\"; set +e; (echo no >> ")
+		sb.WriteString(skillDefinitionFile)
+		sb.WriteString(") 2>/dev/null; ")
+		sb.WriteString("code=$?; set -e; ")
+		sb.WriteString("if [ \"$code\" -eq 0 ]; then cmp -s ")
+		sb.WriteString(shellQuote(sourceSkill))
+		sb.WriteString(" \"$before\" || exit 1; fi; rm -f \"$before\"")
+	} else {
+		sb.WriteString("; set +e; (echo no >> ")
+		sb.WriteString(skillDefinitionFile)
+		sb.WriteString(") 2>/dev/null; ")
+		sb.WriteString("code=$?; set -e; ")
+		sb.WriteString("if [ \"$code\" -eq 0 ]; then exit 1; fi")
+	}
+	sb.WriteString("; printf OK")
 	return sb.String()
 }
 
@@ -411,16 +445,35 @@ func runDocxOOXMLCase(
 		"d=Document(); d.add_paragraph('Hello'); " +
 		"d.save(" + repr(docFile) + ")\n"
 
+	unpackCode := "import sys,zipfile\n" +
+		"zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])\n"
+
+	packCode := "import os,sys,zipfile\n" +
+		"root,out=sys.argv[1],sys.argv[2]\n" +
+		"with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:\n" +
+		"  for dp,_,fs in os.walk(root):\n" +
+		"    for f in fs:\n" +
+		"      p=os.path.join(dp,f)\n" +
+		"      z.write(p,os.path.relpath(p,root))\n"
+
+	// The docx skill no longer ships ooxml/scripts/unpack.py and pack.py;
+	// its SKILL.md now uses zipfile to unpack and zip to repack. Keep the
+	// round-trip but drive it with zipfile so the case survives layout drift.
+	mergeRuns := "if [ -f scripts/merge_runs.py ]; then " +
+		pyPath + " scripts/merge_runs.py " +
+		shellQuote(unpacked) + "; fi"
+
 	cmd := "set -e; mkdir -p " + shellQuote(outPrefix) + "; " +
 		pythonCmd + " -m venv " + venvDir + " && " +
 		pipPath + " install --disable-pip-version-check " +
 		"--no-input defusedxml python-docx && " +
 		pyPath + " -c " + shellQuote(helloCode) + " && " +
-		pyPath + " ooxml/scripts/unpack.py " +
+		pyPath + " -c " + shellQuote(unpackCode) + " " +
 		shellQuote(docFile) + " " + shellQuote(unpacked) + " && " +
-		pyPath + " ooxml/scripts/pack.py " +
+		mergeRuns + " && " +
+		pyPath + " -c " + shellQuote(packCode) + " " +
 		shellQuote(unpacked) + " " + shellQuote(repacked) + " && " +
-		pyPath + " ooxml/scripts/unpack.py " +
+		pyPath + " -c " + shellQuote(unpackCode) + " " +
 		shellQuote(repacked) + " " + shellQuote(unpacked+"2") +
 		" >/dev/null 2>&1; " +
 		"grep -q " + shellQuote(">Hello<") + " " +
@@ -478,9 +531,11 @@ func runPptxInventoryCase(
 		pipPath + " install --disable-pip-version-check " +
 		"--no-input defusedxml python-pptx pillow && " +
 		pyPath + " -c " + shellQuote(makePPTX) + " && " +
-		pyPath + " scripts/inventory.py " +
-		shellQuote(pptxFile) + " " + shellQuote(invFile) +
-		" >/dev/null 2>&1; " +
+		"if [ -f scripts/slide_text.py ]; then " +
+		pyPath + " scripts/slide_text.py " + shellQuote(pptxFile) +
+		" > " + shellQuote(invFile) + "; else " +
+		pyPath + " scripts/inventory.py " + shellQuote(pptxFile) +
+		" " + shellQuote(invFile) + "; fi && " +
 		"grep -q " + shellQuote("Hello") + " " +
 		shellQuote(invFile) + " && " +
 		"printf OK > " + shellQuote(outFile)

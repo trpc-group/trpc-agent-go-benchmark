@@ -45,6 +45,7 @@ const (
 	toolSkillLoad      = "skill_load"
 	toolSkillListDocs  = "skill_list_docs"
 	toolSkillRun       = "skill_run"
+	toolWorkspaceExec  = "workspace_exec"
 	toolSkillSelectDoc = "skill_select_docs"
 )
 

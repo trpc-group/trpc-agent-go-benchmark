@@ -132,7 +132,9 @@ uv run --project ../../tau2-bench \
   --llm-log-mode latest
 ```
 
-Some retail tasks include tau2 natural-language assertions. Those evaluator calls are separate from both the tested agent and the user simulator. Use `--nl-assertions-model` when tau2's upstream default is not available or when all LiteLLM-side requests should use the same model. `--nl-assertion-model` is also accepted as an alias.
+Some retail tasks include tau2 natural-language assertions. Those evaluator calls are separate from both the tested agent and the user simulator. Use `--nl-assertions-model` when tau2's upstream default is not available. `--nl-assertion-model` is also accepted as an alias.
+
+For airline tasks with required communication facts, set `--semantic-communicate-model openai/<model>` to select the semantic judge at temperature 0. The resolved judge settings are recorded in `results.json` under `info.communicate_scoring`.
 
 ## Results
 

@@ -54,6 +54,7 @@ next-env.d.ts
 .codebuddy
 examples/**/*.evalset_result.json
 !examples/evaluation/**/*.evalset_result.json
+!bench-runtime/Dockerfile
 examples/results/
 activationbench/results/
 __pycache__

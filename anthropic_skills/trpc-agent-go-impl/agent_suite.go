@@ -13,8 +13,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -55,6 +57,7 @@ type toolResult struct {
 }
 
 type runCapture struct {
+	workspace   *runWorkspace
 	ToolCalls   []toolCall
 	ToolResults []toolResult
 	AnswerText  string
@@ -69,6 +72,64 @@ type usageTotals struct {
 	CacheReadTokens   int
 	CompletionTokens  int
 	TotalTokens       int
+}
+
+type agentToolChoiceStats struct {
+	Benchmark     string            `json:"benchmark"`
+	Model         string            `json:"model"`
+	SkillRun      int               `json:"skill_run"`
+	WorkspaceExec int               `json:"workspace_exec"`
+	Other         int               `json:"other"`
+	Cases         map[string]string `json:"cases"`
+
+	path string
+}
+
+func newAgentToolChoiceStats(
+	path string,
+	modelName string,
+) *agentToolChoiceStats {
+	s := &agentToolChoiceStats{
+		Benchmark: "anthropic_skills_agent",
+		Model:     modelName,
+		Cases:     map[string]string{},
+		path:      path,
+	}
+	s.flush()
+	return s
+}
+
+func (s *agentToolChoiceStats) record(skillName, toolName string) {
+	if s == nil {
+		return
+	}
+	switch toolName {
+	case toolSkillRun:
+		s.SkillRun++
+	case toolWorkspaceExec:
+		s.WorkspaceExec++
+	default:
+		s.Other++
+	}
+	if s.Cases == nil {
+		s.Cases = map[string]string{}
+	}
+	s.Cases[skillName] = toolName
+	s.flush()
+}
+
+func (s *agentToolChoiceStats) flush() {
+	if s == nil || strings.TrimSpace(s.path) == "" {
+		return
+	}
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return
+	}
+	data = append(data, '\n')
+	// The metric is informational; failing to write it must not fail
+	// the suite.
+	_ = os.WriteFile(s.path, data, 0o644)
 }
 
 func checkAgentEnv(modelName string) error {
@@ -102,6 +163,20 @@ func runAgentSuite(
 	r := runner.NewRunner(defaultAppName, agt)
 	defer r.Close()
 
+	stats := newAgentToolChoiceStats(
+		filepath.Join(workRoot, "agent-tool-choice.json"),
+		modelName,
+	)
+	defer func() {
+		progressf(
+			progress,
+			"  🧭 tool_choice: skill_run=%d workspace_exec=%d other=%d",
+			stats.SkillRun,
+			stats.WorkspaceExec,
+			stats.Other,
+		)
+	}()
+
 	summaries := repo.Summaries()
 	sort.Slice(summaries, func(i, j int) bool {
 		return summaries[i].Name < summaries[j].Name
@@ -117,58 +192,40 @@ func runAgentSuite(
 	progressf(progress, "🤖 Agent Suite")
 	progressf(progress, "  Model: %s", modelName)
 	progressf(progress, "  Skills: %d", len(selected))
-	if skipDocCases {
-		progressf(progress, "  Skipping per-skill doc cases")
-	} else {
-		for i, s := range selected {
-			progressf(
-				progress,
-				"📌 Skill [%d/%d]: %s",
-				i+1,
-				len(selected),
-				s.Name,
-			)
-			if err := runAgentDocCase(
-				r,
-				repo,
-				s.Name,
-				debug,
-				progress,
-			); err != nil {
-				return err
-			}
-		}
+	if len(selected) == 0 {
+		return fmt.Errorf("no skills selected for agent evaluation")
 	}
-
-	if !withExec {
-		progressf(progress, "✅ Agent Suite PASS")
-		return nil
-	}
+	var cases []agentCase
 	if !skipDocCases {
-		progressf(progress, "  🧪 Extra Case: internal-comms")
-		if err := runInternalCommsSelectDocsCase(
-			r,
-			repo,
-			debug,
-			progress,
-		); err != nil {
-			return err
+		for _, s := range selected {
+			name := s.Name
+			cases = append(cases, agentCase{"doc", name, func() error {
+				return runAgentDocCase(r, repo, name, stats, debug, progress)
+			}})
 		}
 	}
-	if onlySkill == "" {
-		progressf(progress, "  🧪 Composed Scenarios")
-		if err := runComposedScenarios(
-			r,
-			repo,
-			workRoot,
-			debug,
-			progress,
-		); err != nil {
-			return err
-		}
+	if withExec && !skipDocCases {
+		cases = append(cases, agentCase{"extra", skillInternalComms, func() error {
+			return runInternalCommsSelectDocsCase(r, repo, debug, progress)
+		}})
 	}
-	progressf(progress, "✅ Agent Suite PASS")
-	return nil
+	if withExec && onlySkill == "" {
+		cases = append(cases,
+			agentCase{"composed", scenarioBrandLanding, func() error {
+				return runScenarioBrandLanding(r, repo, debug, progress)
+			}},
+			agentCase{"composed", scenarioLaunchKit, func() error {
+				return runScenarioLaunchKit(r, repo, debug, progress)
+			}},
+			agentCase{"composed", scenarioDocxToPPTX, func() error {
+				return runScenarioDocxToPPTX(r, debug, progress)
+			}},
+			agentCase{"composed", scenarioTemplateToValidate, func() error {
+				return runScenarioTemplateToValidate(r, debug, progress)
+			}},
+		)
+	}
+	return runAgentCases(cases, workRoot, progress)
 }
 
 const (
@@ -179,7 +236,6 @@ const (
 func runTokenReportSuite(
 	repo skillrepo.Repository,
 	exec codeexecutor.CodeExecutor,
-	workRoot string,
 	modelName string,
 	allDocs bool,
 	debug bool,
@@ -211,7 +267,6 @@ func runTokenReportSuite(
 	a, err := runBrandLandingForTokenReport(
 		r,
 		repo,
-		workRoot,
 		progressiveSession,
 		debug,
 		progress,
@@ -234,7 +289,6 @@ func runTokenReportSuite(
 	b, err := runBrandLandingForTokenReport(
 		r,
 		repo,
-		workRoot,
 		fullSession,
 		debug,
 		progress,
@@ -368,10 +422,104 @@ func benchSystemPrompt() string {
 	}, "\n")
 }
 
+type agentCase struct {
+	group, name string
+	run         func() error
+}
+
+type agentCaseResult struct {
+	Group       string `json:"group"`
+	Name        string `json:"name"`
+	Passed      *bool  `json:"passed"`
+	FailureType string `json:"failure_type,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+}
+
+// Only assertion failures are eligible for report-only mode. Any error from
+// the runner, fixtures or result writer must still fail the evaluation.
+type suiteQualityFailure struct{ error }
+
+func (e *suiteQualityFailure) Unwrap() error { return e.error }
+
+func runAgentCases(cases []agentCase, workRoot string, progress bool) error {
+	if len(cases) == 0 {
+		return fmt.Errorf("no agent cases selected")
+	}
+	results := make([]agentCaseResult, 0, len(cases))
+	var mismatches, executionErrors []error
+	for i, c := range cases {
+		progressf(progress, "Agent case [%d/%d]: %s/%s", i+1, len(cases), c.group, c.name)
+		err := c.run()
+		passed := err == nil
+		result := agentCaseResult{Group: c.group, Name: c.name, Passed: &passed}
+		if err != nil {
+			failure := redactError(fmt.Errorf("%s/%s: %w", c.group, c.name, err))
+			result.Reason = shortFailureReason(err)
+			var mismatch *caseMismatch
+			if errors.As(err, &mismatch) {
+				result.FailureType = "assertion_failure"
+				mismatches = append(mismatches, failure)
+			} else {
+				result.FailureType = "execution_error"
+				result.Passed = nil
+				executionErrors = append(executionErrors, failure)
+			}
+			progressf(progress, "  %v", failure)
+		}
+		results = append(results, result)
+	}
+	progressf(progress, "Agent suite: %d passed, %d failed, %d execution errors, %d total",
+		len(results)-len(mismatches)-len(executionErrors), len(mismatches), len(executionErrors), len(results))
+	for _, result := range results {
+		status := "ERROR"
+		if result.Passed != nil {
+			status = "FAIL"
+			if *result.Passed {
+				status = "PASS"
+			}
+		}
+		progressf(progress, "  %s %s/%s", status, result.Group, result.Name)
+	}
+	if err := writeAgentCaseResults(workRoot, results); err != nil {
+		executionErrors = append(executionErrors, fmt.Errorf("write agent case results: %w", redactError(err)))
+	}
+	if len(executionErrors) > 0 {
+		return errors.Join(executionErrors...)
+	}
+	if len(mismatches) > 0 {
+		return &suiteQualityFailure{errors.Join(mismatches...)}
+	}
+	return nil
+}
+
+func shortFailureReason(err error) string {
+	message := redactCredentials(err.Error())
+	line, _, _ := strings.Cut(message, "\n")
+	line, _, _ = strings.Cut(line, " tool_calls=")
+	line, _, _ = strings.Cut(line, " answer=")
+	chars := []rune(strings.TrimSpace(line))
+	if len(chars) > 240 {
+		return string(chars[:239]) + "…"
+	}
+	return string(chars)
+}
+
+func writeAgentCaseResults(workRoot string, results []agentCaseResult) error {
+	if err := os.MkdirAll(workRoot, 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(results, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(workRoot, "agent-cases.json"), data, 0o644)
+}
+
 func runAgentDocCase(
 	r runner.Runner,
 	repo skillrepo.Repository,
 	skillName string,
+	stats *agentToolChoiceStats,
 	debug bool,
 	progress bool,
 ) error {
@@ -382,41 +530,36 @@ func runAgentDocCase(
 	msg := model.NewUserMessage(docCasePrompt(skillName))
 
 	sessionID := agentSessionPrefix + skillName
-	start := time.Now()
 	cap, err := runOnce(r, defaultUserID, sessionID, msg, debug, progress)
 	if err != nil {
 		return err
 	}
-	progressf(
-		progress,
-		"  ✅ %s done in %s",
-		skillName,
-		time.Since(start).Truncate(time.Millisecond),
-	)
 	if !hasSkillToolCall(cap.ToolCalls, toolSkillLoad, skillName) {
-		return fmt.Errorf("%s: missing skill_load%s",
+		return mismatchf("%s: missing skill_load%s",
 			skillName, debugSuffix(cap, debug))
 	}
 	if !hasSkillToolCall(cap.ToolCalls, toolSkillListDocs, skillName) {
-		return fmt.Errorf("%s: missing skill_list_docs%s",
+		return mismatchf("%s: missing skill_list_docs%s",
 			skillName, debugSuffix(cap, debug))
 	}
-	if !hasSkillToolCall(cap.ToolCalls, toolSkillRun, skillName) {
-		return fmt.Errorf("%s: missing skill_run%s",
-			skillName, debugSuffix(cap, debug))
+	if err := requireSuccessfulSkillRun(cap, skillName, debug); err != nil {
+		return err
 	}
+	toolName := skillExecTool(cap.ToolCalls, skillName)
+	stats.record(skillName, toolName)
+	progressf(progress, "  🧭 %s tool_choice=%s", skillName, toolName)
 	gotDocs := listDocsCount(cap.ToolResults)
 	if gotDocs != wantDocs {
-		return fmt.Errorf("%s: doc_count=%d, want %d",
+		return mismatchf("%s: doc_count=%d, want %d",
 			skillName, gotDocs, wantDocs)
 	}
 	gotHeading, ok := headingFromLastSkillRun(cap.ToolResults)
 	if !ok {
-		return fmt.Errorf("%s: missing skill_run stdout%s",
+		return mismatchf("%s: missing skill_run stdout%s",
 			skillName, debugSuffix(cap, debug))
 	}
 	if gotHeading != wantHeading {
-		return fmt.Errorf("%s: heading mismatch%s",
+		return mismatchf("%s: heading mismatch%s",
 			skillName, debugSuffix(cap, debug))
 	}
 	return nil
@@ -433,7 +576,15 @@ func expectedSkillBasics(
 	if err != nil || sk == nil {
 		return "", 0, fmt.Errorf("skill %q not found", skillName)
 	}
-	return firstHeadingFromFile(repo, skillName), len(sk.Docs), nil
+	root, err := repo.Path(skillName)
+	if err != nil {
+		return "", 0, err
+	}
+	body, err := os.ReadFile(filepath.Join(root, skillDefinitionFile))
+	if err != nil {
+		return "", 0, err
+	}
+	return firstHeading(string(body)), len(sk.Docs), nil
 }
 
 func firstHeading(body string) string {
@@ -445,21 +596,6 @@ func firstHeading(body string) string {
 		}
 	}
 	return ""
-}
-
-func firstHeadingFromFile(
-	repo skillrepo.Repository,
-	skillName string,
-) string {
-	root, err := repo.Path(skillName)
-	if err != nil || strings.TrimSpace(root) == "" {
-		return ""
-	}
-	b, err := os.ReadFile(filepath.Join(root, skillDefinitionFile))
-	if err != nil {
-		return ""
-	}
-	return firstHeading(string(b))
 }
 
 func docCasePrompt(skillName string) string {
@@ -504,31 +640,29 @@ func runInternalCommsSelectDocsCase(
 	)
 	if !hasSkillToolCall(cap.ToolCalls, toolSkillLoad,
 		skillInternalComms) {
-		return fmt.Errorf("internal-comms: missing skill_load%s",
+		return mismatchf("internal-comms: missing skill_load%s",
 			debugSuffix(cap, debug))
 	}
 	if !hasSelectDocsCall(cap.ToolCalls, skillInternalComms,
 		"examples/3p-updates.md") {
-		return fmt.Errorf("internal-comms: missing skill_select_docs%s",
+		return mismatchf("internal-comms: missing skill_select_docs%s",
 			debugSuffix(cap, debug))
 	}
-	if !hasSkillToolCall(cap.ToolCalls, toolSkillRun,
-		skillInternalComms) {
-		return fmt.Errorf("internal-comms: missing skill_run%s",
-			debugSuffix(cap, debug))
+	if err := requireSuccessfulSkillRun(cap, skillInternalComms, debug); err != nil {
+		return err
 	}
 	gotLines, ok := formatLinesFromLastSkillRun(cap.ToolResults)
 	if !ok {
-		return fmt.Errorf("internal-comms: missing skill_run stdout%s",
+		return mismatchf("internal-comms: missing skill_run stdout%s",
 			debugSuffix(cap, debug))
 	}
 	if len(gotLines) != len(wantLines) {
-		return fmt.Errorf("internal-comms: wrong line count%s",
+		return mismatchf("internal-comms: wrong line count%s",
 			debugSuffix(cap, debug))
 	}
 	for i := range wantLines {
 		if strings.TrimSpace(gotLines[i]) != wantLines[i] {
-			return fmt.Errorf("internal-comms: line %d mismatch%s",
+			return mismatchf("internal-comms: line %d mismatch%s",
 				i, debugSuffix(cap, debug))
 		}
 	}
@@ -575,14 +709,7 @@ func requireSuccessfulSkillRun(
 		last  error
 	)
 	for _, c := range cap.ToolCalls {
-		if c.Name != toolSkillRun {
-			continue
-		}
-		var in skillRunArgs
-		if err := json.Unmarshal(c.Args, &in); err != nil {
-			continue
-		}
-		if in.Skill != skillName {
+		if !isSkillExecCall(c, skillName) {
 			continue
 		}
 		found = true
@@ -591,46 +718,50 @@ func requireSuccessfulSkillRun(
 			runToolCall{ID: c.ID},
 		)
 		if !ok {
-			last = fmt.Errorf("missing tool result for skill_run %q",
+			last = fmt.Errorf("missing tool result for skill execution %q",
 				skillName)
 			continue
 		}
-		var rr skillRunResult
-		if err := json.Unmarshal([]byte(res.Content), &rr); err != nil {
-			last = fmt.Errorf("invalid skill_run result for %q: %w",
-				skillName, err)
+		_, exitCode, timedOut, ok := skillExecOutput(res.Name, res.Content)
+		if !ok {
+			last = fmt.Errorf("invalid skill execution result for %q",
+				skillName)
 			continue
 		}
-		if rr.ExitCode == 0 && !rr.TimedOut {
+		if exitCode == 0 && !timedOut {
 			return nil
 		}
-		last = fmt.Errorf("skill_run failed for %q: exit=%d timeout=%t",
-			skillName, rr.ExitCode, rr.TimedOut)
+		if timedOut {
+			last = fmt.Errorf("skill execution timed out for %q", skillName)
+			continue
+		}
+		last = mismatchf("skill execution failed for %q: exit=%d timeout=%t",
+			skillName, exitCode, timedOut)
 	}
 	if !found {
-		return fmt.Errorf("missing skill_run %q%s",
+		return mismatchf("missing skill execution %q%s",
 			skillName, debugSuffix(cap, debug))
 	}
 	if last != nil {
 		if debug {
-			return fmt.Errorf("%v%s", last, debugSuffix(cap, debug))
+			return fmt.Errorf("%w%s", last, debugSuffix(cap, debug))
 		}
 		return last
 	}
-	return fmt.Errorf("missing skill_run result %q%s",
+	return fmt.Errorf("missing skill execution result %q%s",
 		skillName, debugSuffix(cap, debug))
 }
 
 func headingFromLastSkillRun(results []toolResult) (string, bool) {
 	for i := len(results) - 1; i >= 0; i-- {
-		if results[i].Name != toolSkillRun {
+		stdout, _, _, ok := skillExecOutput(
+			results[i].Name,
+			results[i].Content,
+		)
+		if !ok {
 			continue
 		}
-		var rr skillRunResult
-		if err := json.Unmarshal([]byte(results[i].Content), &rr); err != nil {
-			continue
-		}
-		h := headingFromStdout(rr.Stdout)
+		h := headingFromStdout(stdout)
 		if h != "" {
 			return h, true
 		}
@@ -655,15 +786,15 @@ func headingFromStdout(stdout string) string {
 
 func formatLinesFromLastSkillRun(results []toolResult) ([]string, bool) {
 	for i := len(results) - 1; i >= 0; i-- {
-		if results[i].Name != toolSkillRun {
-			continue
-		}
-		var rr skillRunResult
-		if err := json.Unmarshal([]byte(results[i].Content), &rr); err != nil {
+		stdout, _, _, ok := skillExecOutput(
+			results[i].Name,
+			results[i].Content,
+		)
+		if !ok {
 			continue
 		}
 		var out []string
-		for _, line := range strings.Split(rr.Stdout, "\n") {
+		for _, line := range strings.Split(stdout, "\n") {
 			s := strings.TrimSpace(line)
 			if s == "" {
 				continue
@@ -741,12 +872,16 @@ func runOnce(
 	debug bool,
 	progress bool,
 ) (runCapture, error) {
-	events, err := r.Run(context.Background(), userID, sessionID, msg)
+	ws := &runWorkspace{}
+	ctx := context.WithValue(context.Background(), workspaceCaptureKey{}, ws)
+	events, err := r.Run(ctx, userID, sessionID, msg)
 	if err != nil {
 		return runCapture{}, err
 	}
 	pr := newAgentPrinter(progress, debug)
-	return collect(events, pr)
+	capture, err := collect(events, pr)
+	capture.workspace = ws
+	return capture, err
 }
 
 type agentPrinter struct {
@@ -888,6 +1023,7 @@ func collect(
 ) (runCapture, error) {
 	var out runCapture
 	var runErr error
+	var sawChoice bool
 	seenUsage := make(map[string]struct{})
 	for ev := range events {
 		if ev == nil || ev.Response == nil {
@@ -905,6 +1041,7 @@ func collect(
 		}
 		accumulateUsage(&out.Usage, ev.Response, seenUsage)
 		for _, ch := range ev.Choices {
+			sawChoice = true
 			out = mergeChoice(out, ch.Message)
 			out = mergeChoice(out, ch.Delta)
 		}
@@ -920,6 +1057,9 @@ func collect(
 	}
 	if runErr != nil {
 		return out, runErr
+	}
+	if !sawChoice {
+		return out, fmt.Errorf("model stream ended without choices")
 	}
 	return out, nil
 }
@@ -992,6 +1132,95 @@ func hasSkillToolCall(
 	return false
 }
 
+func hasSkillExecCall(calls []toolCall, skillName string) bool {
+	for _, c := range calls {
+		if isSkillExecCall(c, skillName) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSkillExecCall(c toolCall, skillName string) bool {
+	switch c.Name {
+	case toolSkillRun:
+		var in skillRunArgs
+		return json.Unmarshal(c.Args, &in) == nil && in.Skill == skillName
+	case toolWorkspaceExec:
+		var in workspaceExecArgs
+		if json.Unmarshal(c.Args, &in) != nil {
+			return false
+		}
+		if skillCwdMatches(in.Cwd, skillName) {
+			return true
+		}
+		return commandReferencesSkill(in.Command, skillName)
+	}
+	return false
+}
+
+func skillExecTool(calls []toolCall, skillName string) string {
+	for _, c := range calls {
+		if c.Name == toolSkillRun && isSkillExecCall(c, skillName) {
+			return toolSkillRun
+		}
+	}
+	for _, c := range calls {
+		if c.Name == toolWorkspaceExec && isSkillExecCall(c, skillName) {
+			return toolWorkspaceExec
+		}
+	}
+	return "other"
+}
+
+func commandReferencesSkill(command string, skillName string) bool {
+	want := path.Join("skills", skillName)
+	rest := strings.TrimSpace(command)
+	for {
+		idx := strings.Index(rest, want)
+		if idx < 0 {
+			return false
+		}
+		rest = rest[idx+len(want):]
+		if rest == "" {
+			return true
+		}
+		switch rest[0] {
+		case '/', '\\', ' ', '\t', '\n', '\'', '"',
+			';', '&', '|', ')', '>', '<':
+			return true
+		}
+	}
+}
+
+func skillCwdMatches(cwd string, skillName string) bool {
+	cwd = path.Clean(strings.TrimSpace(cwd))
+	want := path.Join("skills", skillName)
+	return cwd == want || strings.HasSuffix(cwd, "/"+want)
+}
+
+func skillExecOutput(
+	name string,
+	content string,
+) (string, int, bool, bool) {
+	switch name {
+	case toolSkillRun:
+		var rr skillRunResult
+		if err := json.Unmarshal([]byte(content), &rr); err != nil {
+			return "", 0, false, false
+		}
+		return rr.Stdout, rr.ExitCode, rr.TimedOut, true
+	case toolWorkspaceExec:
+		var rr workspaceExecResult
+		if err := json.Unmarshal([]byte(content), &rr); err != nil {
+			return "", 0, false, false
+		}
+		timedOut := rr.Status == "timed_out" || rr.Status == "timeout"
+		return rr.Output, rr.ExitCode, timedOut, true
+	}
+	return "", 0, false, false
+}
+
 func hasSelectDocsCall(
 	calls []toolCall,
 	skillName string,
@@ -1024,54 +1253,9 @@ type runToolCall struct {
 	Command string
 }
 
-func runComposedScenarios(
-	r runner.Runner,
-	repo skillrepo.Repository,
-	workRoot string,
-	debug bool,
-	progress bool,
-) error {
-	if err := runScenarioBrandLanding(
-		r,
-		repo,
-		workRoot,
-		debug,
-		progress,
-	); err != nil {
-		return err
-	}
-	if err := runScenarioLaunchKit(
-		r,
-		repo,
-		workRoot,
-		debug,
-		progress,
-	); err != nil {
-		return err
-	}
-	if err := runScenarioDocxToPPTX(
-		r,
-		workRoot,
-		debug,
-		progress,
-	); err != nil {
-		return err
-	}
-	if err := runScenarioTemplateToValidate(
-		r,
-		workRoot,
-		debug,
-		progress,
-	); err != nil {
-		return err
-	}
-	return nil
-}
-
 func runScenarioBrandLanding(
 	r runner.Runner,
 	repo skillrepo.Repository,
-	workRoot string,
 	debug bool,
 	progress bool,
 ) error {
@@ -1095,7 +1279,7 @@ func runScenarioBrandLanding(
 	); err != nil {
 		return fmt.Errorf("scenario brand-landing: %w", err)
 	}
-	wsDir, err := latestWorkspaceDir(workRoot, sessionID)
+	wsDir, err := cap.workspace.directory()
 	if err != nil {
 		return fmt.Errorf("scenario brand-landing: %w", err)
 	}
@@ -1108,7 +1292,6 @@ func runScenarioBrandLanding(
 func runBrandLandingForTokenReport(
 	r runner.Runner,
 	repo skillrepo.Repository,
-	workRoot string,
 	sessionID string,
 	debug bool,
 	progress bool,
@@ -1132,7 +1315,7 @@ func runBrandLandingForTokenReport(
 	); err != nil {
 		return cap, err
 	}
-	wsDir, err := latestWorkspaceDir(workRoot, sessionID)
+	wsDir, err := cap.workspace.directory()
 	if err != nil {
 		return cap, err
 	}
@@ -1145,7 +1328,6 @@ func runBrandLandingForTokenReport(
 func runScenarioLaunchKit(
 	r runner.Runner,
 	repo skillrepo.Repository,
-	workRoot string,
 	debug bool,
 	progress bool,
 ) error {
@@ -1176,7 +1358,7 @@ func runScenarioLaunchKit(
 	); err != nil {
 		return fmt.Errorf("scenario launch-kit: %w", err)
 	}
-	wsDir, err := latestWorkspaceDir(workRoot, sessionID)
+	wsDir, err := cap.workspace.directory()
 	if err != nil {
 		return fmt.Errorf("scenario launch-kit: %w", err)
 	}
@@ -1188,7 +1370,6 @@ func runScenarioLaunchKit(
 
 func runScenarioDocxToPPTX(
 	r runner.Runner,
-	workRoot string,
 	debug bool,
 	progress bool,
 ) error {
@@ -1204,7 +1385,7 @@ func runScenarioDocxToPPTX(
 	if err := requireSuccessfulSkillRun(cap, skillPPTX, debug); err != nil {
 		return fmt.Errorf("scenario docx: %w", err)
 	}
-	wsDir, err := latestWorkspaceDir(workRoot, sessionID)
+	wsDir, err := cap.workspace.directory()
 	if err != nil {
 		return fmt.Errorf("scenario docx: %w", err)
 	}
@@ -1216,7 +1397,6 @@ func runScenarioDocxToPPTX(
 
 func runScenarioTemplateToValidate(
 	r runner.Runner,
-	workRoot string,
 	debug bool,
 	progress bool,
 ) error {
@@ -1241,7 +1421,7 @@ func runScenarioTemplateToValidate(
 	); err != nil {
 		return fmt.Errorf("scenario template: %w", err)
 	}
-	wsDir, err := latestWorkspaceDir(workRoot, sessionID)
+	wsDir, err := cap.workspace.directory()
 	if err != nil {
 		return fmt.Errorf("scenario template: %w", err)
 	}
@@ -1263,21 +1443,25 @@ func assertSkillRun(
 		commandMustContain,
 	)
 	if !ok {
-		return fmt.Errorf("missing skill_run for %q", skillName)
+		return fmt.Errorf("missing skill execution for %q", skillName)
 	}
 	res, ok := toolResultForCall(cap.ToolResults, call)
 	if !ok {
-		return fmt.Errorf("missing tool result for skill_run %q", skillName)
+		return fmt.Errorf("missing tool result for skill execution %q",
+			skillName)
 	}
-	var rr skillRunResult
-	if err := json.Unmarshal([]byte(res.Content), &rr); err != nil {
-		return fmt.Errorf("invalid skill_run result: %w", err)
+	stdout, exitCode, timedOut, ok := skillExecOutput(
+		res.Name,
+		res.Content,
+	)
+	if !ok {
+		return fmt.Errorf("invalid skill execution result")
 	}
-	if rr.ExitCode != 0 || rr.TimedOut {
-		return fmt.Errorf("bad skill_run result: exit=%d timeout=%t",
-			rr.ExitCode, rr.TimedOut)
+	if exitCode != 0 || timedOut {
+		return fmt.Errorf("bad skill execution result: exit=%d timeout=%t",
+			exitCode, timedOut)
 	}
-	if !strings.Contains(rr.Stdout, stdoutMustContain) {
+	if !strings.Contains(stdout, stdoutMustContain) {
 		return fmt.Errorf("missing stdout marker %q", stdoutMustContain)
 	}
 	return nil
@@ -1289,23 +1473,33 @@ func findSkillRunCall(
 	commandMustContain string,
 ) (runToolCall, bool) {
 	for _, c := range calls {
-		if c.Name != toolSkillRun {
+		if !isSkillExecCall(c, skillName) {
 			continue
 		}
-		var in skillRunArgs
-		if err := json.Unmarshal(c.Args, &in); err != nil {
-			continue
-		}
-		if in.Skill != skillName {
+		var command string
+		switch c.Name {
+		case toolSkillRun:
+			var in skillRunArgs
+			if err := json.Unmarshal(c.Args, &in); err != nil {
+				continue
+			}
+			command = in.Command
+		case toolWorkspaceExec:
+			var in workspaceExecArgs
+			if err := json.Unmarshal(c.Args, &in); err != nil {
+				continue
+			}
+			command = in.Command
+		default:
 			continue
 		}
 		if strings.TrimSpace(commandMustContain) != "" &&
-			!strings.Contains(in.Command, commandMustContain) {
+			!strings.Contains(command, commandMustContain) {
 			continue
 		}
 		return runToolCall{
 			ID:      c.ID,
-			Command: in.Command,
+			Command: command,
 		}, true
 	}
 	return runToolCall{}, false
@@ -1317,13 +1511,15 @@ func toolResultForCall(
 ) (toolResult, bool) {
 	if strings.TrimSpace(call.ID) != "" {
 		for _, r := range results {
-			if r.ToolID == call.ID && r.Name == toolSkillRun {
+			if r.ToolID == call.ID &&
+				(r.Name == toolSkillRun || r.Name == toolWorkspaceExec) {
 				return r, true
 			}
 		}
 	}
 	for i := len(results) - 1; i >= 0; i-- {
-		if results[i].Name == toolSkillRun {
+		if results[i].Name == toolSkillRun ||
+			results[i].Name == toolWorkspaceExec {
 			return results[i], true
 		}
 	}

@@ -55,6 +55,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--user-temperature", type=float, default=0.0)
     parser.add_argument("--nl-assertion-model", "--nl-assertions-model", dest="nl_assertions_model", default=os.getenv("NL_ASSERTION_MODEL", ""))
     parser.add_argument("--nl-assertions-temperature", type=float, default=0.0)
+    parser.add_argument("--semantic-communicate-model",
+                        help="Judge model for communicate_info scoring (temperature 0).")
     parser.add_argument("--max-retries", type=int, default=0)
     parser.add_argument("--retry-delay", type=float, default=1.0)
     parser.add_argument("--output-dir", type=Path, default=Path(__file__).resolve().parent / "results")
@@ -321,6 +323,13 @@ def run_benchmark(args: argparse.Namespace, tau2_root: Path) -> None:
         verbose_logs=args.verbose_logs,
         save_to=run_dir.name,
     )
+    if args.semantic_communicate_model:
+        from tau2.data_model.semantic_communication import CommunicateScoring, SemanticCommunicateSettings
+        config.communicate_scoring = CommunicateScoring(
+            scorer="semantic",
+            judge=SemanticCommunicateSettings(model=args.semantic_communicate_model, model_args={"temperature": 0}),
+        )
+        print(f"semantic_communicate_model={args.semantic_communicate_model} temperature=0")
     print(f"tau2_root={tau2_root}")
     print(f"agent={args.agent} trpc_planner={args.trpc_planner} domain={args.domain} tasks={len(tasks)} output={save_path}")
     results = run_tasks(config, tasks, save_path=save_path, save_dir=run_dir, results_format="json")

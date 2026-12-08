@@ -70,6 +70,16 @@ class RAGASEvaluator(Evaluator):
         embedding_model = embedding_model or config["embedding_model"]
         base_url = base_url or config["eval_base_url"]
         api_key = api_key or config["eval_api_key"]
+        embedding_base_url = (
+            os.environ.get("EMBEDDING_BASE_URL")
+            or config.get("embedding_base_url")
+            or base_url
+        )
+        embedding_api_key = (
+            os.environ.get("EMBEDDING_API_KEY")
+            or config.get("embedding_api_key")
+            or api_key
+        )
 
         self.llm = ChatOpenAI(
             model=llm_model,
@@ -80,8 +90,8 @@ class RAGASEvaluator(Evaluator):
         )
         self.embeddings = OpenAIEmbeddings(
             model=embedding_model,
-            api_key=SecretStr(api_key) if api_key else None,
-            base_url=base_url,
+            api_key=SecretStr(embedding_api_key) if embedding_api_key else None,
+            base_url=embedding_base_url,
             tiktoken_enabled=False,  # Disable tiktoken for non-OpenAI models
             check_embedding_ctx_length=False,  # Skip context length check
         )

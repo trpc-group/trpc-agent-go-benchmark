@@ -101,6 +101,8 @@ def get_config():
     return {
         # Knowledge/RAG model config
         "embedding_model": os.environ.get("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL),
+        "embedding_api_key": os.environ.get("EMBEDDING_API_KEY", os.environ.get("EVAL_API_KEY", api_key)),
+        "embedding_base_url": os.environ.get("EMBEDDING_BASE_URL", os.environ.get("EVAL_BASE_URL", base_url)),
         "model_name": os.environ.get("MODEL_NAME", DEFAULT_MODEL_NAME),
         "api_key": api_key,
         "base_url": base_url,
